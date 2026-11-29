@@ -401,8 +401,8 @@ if(Python3_Interpreter_FOUND)
              WORKING_DIRECTORY ${SBSP_ROOT})
     set_tests_properties(lznp_x64_exe_matches_source PROPERTIES LABELS unit)
     # The committed port/tools/x64 converters (LFS, issue #48: build-data runs
-    # them in place of the 1999 tools/ exes) must be what the Utils/ sources
-    # build.  This tree's copies, built by whichever toolchain, and the
+    # them; the 1999 tools/ exes they replaced were removed by issue #105) must
+    # be what the Utils/ sources build.  This tree's copies, built by whichever toolchain, and the
     # committed x64 ones convert the same inputs to the same bytes
     # (tests/datatools_exe_check.py), so a 32/64-bit difference in the output
     # shows up here too.  MkActor, MkLevel, parkgrab and transtext build with

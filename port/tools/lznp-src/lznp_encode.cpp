@@ -1,7 +1,8 @@
 /*
 	lznp_encode.cpp — LZNP compressor, written against the format that the
 	game's decoder (source/utils/lznp.cpp, (c) Nick Pelling 1993-1994) consumes.
-	Replaces the 16-bit tools/lznp.exe, which cannot run on 64-bit Windows.
+	Replaces the 16-bit tools/lznp.exe, which could not run on 64-bit Windows
+	(issue #105 removed it).
 
 	Token forms (each costs one flag bit, LSB-first per control byte):
 	  flag 0:  literal            -> 1 data byte

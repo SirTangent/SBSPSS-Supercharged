@@ -1,6 +1,6 @@
 /*
 	lznp_cli.cpp — modern replacement for the 16-bit tools/lznp.exe, which
-	cannot run on 64-bit Windows.
+	could not run on 64-bit Windows (issue #105 removed it).
 
 	Compresses with lznp_encode.cpp, written against the game's own decoder
 	(source/utils/lznp.cpp, Nick Pelling's LZNP). Verified by round-trip
