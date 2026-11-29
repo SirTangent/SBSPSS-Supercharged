@@ -69,6 +69,13 @@ also runs `git lfs pull` and adds Visual Studio's missing components from
 `.vsconfig` (the Installer asks for admin rights). It does not install
 Visual Studio itself: with none installed, it prints the winget command above.
 
+The build scripts run the same check, and fix nothing, before the first
+build of a tree: `port\build-pc.cmd` for what a PC build uses, and
+`port\build-data.cmd` and `port\build-psx.cmd` for what theirs do (no
+compiler). With something missing they list all of it and build nothing;
+later builds of that tree skip the check. `SBSP_SETUP_CHECK=OFF` in the
+environment builds without it, and CI does not run it.
+
 Everything else the game needs (SDL3, the Vulkan headers) is fetched by CMake.
 Just a note, your GPU must support Vulkan. Most modern systems do.
 

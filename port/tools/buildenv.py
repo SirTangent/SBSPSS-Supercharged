@@ -11,7 +11,9 @@ C:\\msys64: each tool comes from, in order,
 A CMake older than MIN_CMAKE is skipped (the presets are schema 8, which
 needs 3.28; Visual Studio 2019's bundled CMake is 3.20).
 
-Also here, because the three scripts share them: the data step that
+Also here, because the three scripts share them: the setup check each runs
+before a tree's first configure (setup_check: check_setup.py's checks,
+nothing fixed) and after a configure that failed (setup_diagnose); the data step that
 build_pc.py and psx/build_psx.py run ahead of their own build (no_data,
 data_left_alone, data_tools, build_data), cache_value, and the lock that makes a second build of one
 tree wait for the first (hold_lock).
@@ -102,6 +104,53 @@ def find_ninja():
     sys.exit("no Ninja.  Add Visual Studio's \"C++ CMake tools for Windows\" component (the repository's\n"
              ".vsconfig lists it), put a ninja.exe on the PATH, or set SBSP_NINJA to one.  port\\setup.cmd\n"
              "checks every prerequisite.")
+
+
+SETUP_CHECK_ENV = "SBSP_SETUP_CHECK"
+
+
+def setup_check_off():
+    """Whether the build scripts' setup check is off: SBSP_SETUP_CHECK is a
+    false word, a script up the process tree has run it already ("DONE"),
+    or this is CI, whose runner image is what it is."""
+    value = os.environ.get(SETUP_CHECK_ENV, "").strip().upper()
+    return value in ("0", "OFF", "NO", "FALSE", "N", "DONE") or bool(os.environ.get("CI"))
+
+
+def _setup_missing(scope, lfs, why):
+    """Run check_setup.py's checks for `scope` and print its report when
+    something is missing.  Returns the number missing.  Nothing is fixed
+    from a build: that is port\\setup.cmd --fix, asked for by name."""
+    import check_setup          # here: check_setup imports this module
+    results, _ = check_setup.checks(scope, lfs)
+    missing = [r for r in results if r.status == check_setup.MISSING]
+    if missing:
+        print("=== setup check (%s) ===" % why, flush=True)
+        check_setup.report(results)
+        print("\n%d missing: nothing was built. port\\setup.cmd checks again, and port\\setup.cmd --fix fixes "
+              "what it can.\n(%s=OFF builds without this check.)" % (len(missing), SETUP_CHECK_ENV), flush=True)
+    return len(missing)
+
+
+def setup_check(scope, trees, lfs=True):
+    """Before the first configure of any of `trees`: everything the build
+    needs, checked at once, where the build's own errors name one missing
+    thing at a time.  A tree that is configured already has shown the
+    machine can build it, so its later builds do not pay for this."""
+    if setup_check_off() or all(os.path.isfile(os.path.join(t, "CMakeCache.txt")) for t in trees):
+        return
+    if _setup_missing(scope, lfs, "the first build of this tree"):
+        sys.exit(1)
+    print("=== setup check (the first build of this tree): ok ===", flush=True)
+    os.environ[SETUP_CHECK_ENV] = "DONE"       # for the scripts this one runs
+
+
+def setup_diagnose(scope, lfs=True):
+    """After a configure that failed: the whole list, if the machine is
+    why.  Says nothing when the setup check passed earlier in this run, or
+    finds nothing missing - the failure is then CMake's own to explain."""
+    if not setup_check_off():
+        _setup_missing(scope, lfs, "the configure failed")
 
 
 def ctest_for(cmake):

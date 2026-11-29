@@ -24,6 +24,10 @@ Each check asks what the build itself asks, the same way:
 A missing Visual Studio is not installed from here (several GB): the winget
 command is printed instead.  Exit 0 when nothing required is missing, 1
 otherwise.
+
+build_pc.py, data/build_data.py and psx/build_psx.py run these checks too,
+before the first configure of a tree (buildenv.setup_check): checks(scope)
+with the part their build uses, and never a fix.
 """
 import glob
 import os
@@ -41,6 +45,13 @@ LFS_POINTER = b"version https://git-lfs.github.com/spec"
 # LFS files under here are the README's and the issues' images: no build,
 # test or script reads them
 LFS_DOCS = "docs/"
+# and these are the key caps' masters, which only stretch_keycaps.py reads:
+# setup wants them, a build does not
+LFS_MASTERS = "port/art/"
+# What a build script checks before the first configure of a tree
+# (buildenv.setup_check): "pc" is everything a PC build uses, "data" and
+# "psx" only what theirs do - no compiler, no SDK.  "all" is setup itself.
+SCOPES = ("all", "pc", "data", "psx")
 
 PF86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
 VS_INSTALLER = os.path.join(PF86, "Microsoft Visual Studio", "Installer")
@@ -153,14 +164,21 @@ def check_git():
     return Result("Git", OK, "Git %s, Git LFS %s" % (git, lfs.group(1) if lfs else "?"))
 
 
-def check_lfs_files():
+def check_lfs_files(for_build=False):
+    """`for_build`: a build script's question, not setup's.  A build does
+    not run git, so a tree git cannot list is not its error, and it reads
+    neither the documentation's images nor the key caps' masters."""
     rc, out = run(["git", "lfs", "ls-files", "-n"], cwd=ROOT)
     if rc != 0:
+        if for_build:
+            return Result("Git LFS files", WARN, "not checked: git lfs could not list them")
         return Result("Git LFS files", MISSING, "could not list them (is this a clone of the repository?)",
                       "clone the repository, then run git lfs pull in it")
     files = [line.strip() for line in out.splitlines() if line.strip()]
+    if for_build:
+        files = [f for f in files if not f.startswith((LFS_DOCS, LFS_MASTERS))]
     build = [f for f in files if not f.startswith(LFS_DOCS)]
-    missing, docs = lfs_not_pulled(files)
+    missing, docs = lfs_not_pulled(files, ROOT)
     if missing:
         shown = ", ".join(missing[:3]) + (" and %d more" % (len(missing) - 3) if len(missing) > 3 else "")
         return Result("Git LFS files", MISSING, "%d of %d not pulled: %s" % (len(missing), len(build), shown),
@@ -344,19 +362,26 @@ def fix_visual_studio(roots):
     return ok
 
 
-def checks():
-    git = check_git()
-    # without Git LFS there is nothing to list: one cause, one MISSING line
-    lfs = check_lfs_files() if git.status == OK else Result("Git LFS files", WARN,
-                                                            "not checked: it needs Git and Git LFS (above)")
-    results = [check_python(), git, lfs]
+def checks(scope="all", lfs=True):
+    """(the results, the Visual Studio installs).  `scope` is one of SCOPES;
+    `lfs` False leaves the LFS files out, for a build told to leave the
+    data as it is (--no-data)."""
+    results = [check_python()]
+    if scope == "all":
+        git = check_git()
+        # without Git LFS there is nothing to list: one cause, one MISSING line
+        results += [git, check_lfs_files() if git.status == OK else
+                    Result("Git LFS files", WARN, "not checked: it needs Git and Git LFS (above)")]
+    elif lfs:
+        results.append(check_lfs_files(for_build=True))
     if sys.platform != "win32":
         results.append(Result("Platform", MISSING, "%s: the build runs on Windows only, for now" % sys.platform))
         return results, []
     buildenv = _buildenv()
     roots = vs_roots()
-    results += [check_cmake(buildenv), check_found("Ninja", buildenv.find_ninja, "SBSP_NINJA"), check_clang(roots),
-                check_msvc(roots), check_sdk(), check_vulkan()]
+    results += [check_cmake(buildenv), check_found("Ninja", buildenv.find_ninja, "SBSP_NINJA")]
+    if scope in ("all", "pc"):
+        results += [check_clang(roots), check_msvc(roots), check_sdk(), check_vulkan()]
     return results, roots
 
 

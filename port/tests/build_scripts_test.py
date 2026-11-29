@@ -485,6 +485,88 @@ for label, ok in (("the Installer's exit 0 is success", check_setup.installer_ou
     failed += not ok
     print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
 
+# The build scripts' own setup check (buildenv.setup_check): each asks for
+# what its build uses, before a tree's first configure only, and fixes nothing.
+NO_CI = {"CI": None, buildenv.SETUP_CHECK_ENV: None}
+scope_names = {s: [r.name for r in _with_env(NO_CI, lambda: check_setup.checks(s))[0]] for s in check_setup.SCOPES}
+tools = ["CMake", "Ninja"]
+compiler = ["clang-cl", "MSVC toolset", "Windows SDK", "Vulkan"]
+for label, ok in (
+        ("setup itself checks everything", scope_names["all"] == ["Python", "Git", "Git LFS files"] + tools + compiler),
+        ("a PC build checks all but Git", scope_names["pc"] == ["Python", "Git LFS files"] + tools + compiler),
+        ("a data build checks no compiler", scope_names["data"] == ["Python", "Git LFS files"] + tools),
+        ("nor does a PS1 build", scope_names["psx"] == ["Python", "Git LFS files"] + tools),
+        ("--no-data leaves the LFS files out",
+         [r.name for r in check_setup.checks("pc", lfs=False)[0]] == ["Python"] + tools + compiler)):
+    failed += not ok
+    print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
+
+with tempfile.TemporaryDirectory() as tmp:
+    # a build reads neither docs/ nor the key caps' masters, and does not need git
+    pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n"
+    listed = {"docs/assets/logo.png": pointer, "port/art/keycaps/+keyA.bmp": pointer,
+              "Graphics/UI/+keyA.bmp": b"BM real", "data/CDData/Track1.Ixa": b"real"}
+    for rel, content in listed.items():
+        with open(_touch(tmp, rel), "wb") as f:
+            f.write(content)
+    saved_run, saved_root = check_setup.run, check_setup.ROOT
+    try:
+        check_setup.ROOT = tmp
+        check_setup.run = lambda cmd, **kw: (0, "\n".join(listed))
+        r_build, r_setup = check_setup.check_lfs_files(for_build=True), check_setup.check_lfs_files()
+        with open(os.path.join(tmp, "data/CDData/Track1.Ixa"), "wb") as f:
+            f.write(pointer)
+        r_track = check_setup.check_lfs_files(for_build=True)
+        check_setup.run = lambda cmd, **kw: (None, "")
+        r_nogit, r_nogit_setup = check_setup.check_lfs_files(for_build=True), check_setup.check_lfs_files()
+    finally:
+        check_setup.run, check_setup.ROOT = saved_run, saved_root
+    for label, ok in (("unpulled docs/ and port/art/ files do not stop a build", r_build.status == check_setup.OK),
+                      ("setup still wants the key caps' masters",
+                       r_setup.status == check_setup.MISSING and "port/art/keycaps/+keyA.bmp" in r_setup.detail),
+                      ("an unpulled data input stops a build",
+                       r_track.status == check_setup.MISSING and "Track1.Ixa" in r_track.detail),
+                      ("a tree git cannot list is a warning to a build, MISSING to setup",
+                       r_nogit.status == check_setup.WARN and r_nogit_setup.status == check_setup.MISSING)):
+        failed += not ok
+        print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
+
+    # when it runs: a tree's first configure, unless switched off or in CI
+    fresh, configured = os.path.join(tmp, "fresh"), os.path.join(tmp, "configured")
+    _touch(configured, "CMakeCache.txt")
+    asked = []
+    saved_missing = buildenv._setup_missing
+
+    def _run_check(trees, missing=0, **env):
+        """What setup_check did: "" (did not look), "ok", or "exit <n>"."""
+        del asked[:]
+        buildenv._setup_missing = lambda scope, lfs, why: asked.append(scope) or missing
+
+        def call():
+            try:
+                buildenv.setup_check("pc", trees)
+            except SystemExit as e:
+                return "exit %s" % e.code
+            return "ok" if asked else ""
+        return _with_env(dict(NO_CI, **env), call)
+
+    try:
+        done = _with_env(NO_CI, lambda: (buildenv.setup_check("data", [fresh]),
+                                         os.environ.get(buildenv.SETUP_CHECK_ENV))[1])
+        for label, ok in (
+                ("a tree's first configure is checked", _run_check([fresh]) == "ok"),
+                ("a configured tree is not", _run_check([configured]) == ""),
+                ("one fresh tree among configured ones is", _run_check([configured, fresh]) == "ok"),
+                ("something missing stops the build", _run_check([fresh], missing=2) == "exit 1"),
+                ("SBSP_SETUP_CHECK=OFF builds without it", _run_check([fresh], missing=2, SBSP_SETUP_CHECK="off") == ""),
+                ("CI does not run it", _run_check([fresh], missing=2, CI="true") == ""),
+                ("a script run by one that checked does not check again",
+                 done == "DONE" and _run_check([fresh], missing=2, SBSP_SETUP_CHECK="DONE") == "")):
+            failed += not ok
+            print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
+    finally:
+        buildenv._setup_missing = saved_missing
+
 r = subprocess.run([sys.executable, os.path.join(HERE, "..", "cmake", "gen_game_sources.py"), "--check"])
 failed += r.returncode != 0
 print("%s  game_sources.cmake matches makefile.gaz" % ("pass" if r.returncode == 0 else "FAIL"))

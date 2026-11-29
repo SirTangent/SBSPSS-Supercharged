@@ -205,8 +205,10 @@ class Builder:
             configure.append("--fresh")
         if os.environ.get("SBSP_PLAYTHROUGH"):
             configure.append("-DSBSP_PLAYTHROUGH=" + os.environ["SBSP_PLAYTHROUGH"])
-        if self.run(configure) or \
-           self.run([self.cmake, "--build", "--preset", preset] + list(ninja_args)):
+        if self.run(configure):
+            buildenv.setup_diagnose("pc", lfs=False)
+            sys.exit(1)
+        if self.run([self.cmake, "--build", "--preset", preset] + list(ninja_args)):
             sys.exit(1)
 
     def test_one(self, preset):
@@ -322,8 +324,15 @@ def main(argv):
         return 1
     if not skip_data and dry_run(extra):
         skip_data = "a dry run"
+    steps = build_steps(mode, presets)
+    # Ahead of the first configure of a tree, and of Builder's own search
+    # for CMake: everything the machine lacks at once (port\setup.cmd's
+    # checks, nothing fixed).  The LFS files are the data build's inputs,
+    # so they are checked when some territory's data is built here.
+    buildenv.setup_check("pc", [os.path.join(PORT, "build", p) for step, p in steps if step == "build"],
+                         lfs=any(not buildenv.data_left_alone(t, skip_data) for step, t in steps if step == "data"))
     b = Builder()
-    for step, what in build_steps(mode, presets):
+    for step, what in steps:
         if step == "data":
             b.ensure_data(what, skip_data)
         else:

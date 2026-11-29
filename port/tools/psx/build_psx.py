@@ -70,6 +70,11 @@ def main(argv):
     # --no-data / SBSP_NO_DATA, or a reason of buildenv's own: out\ is a link
     # to another checkout's, or the data tree has the test-only final.dat
     why = buildenv.data_left_alone(territory, asked)
+    preset = "psx-%s-%s" % (territory.lower(), version.lower())
+    # before this tree's first configure: all a PS1 build needs, at once
+    # (port\setup.cmd's checks, nothing fixed; no compiler - PSY-Q's is in
+    # tools/psyq).  The LFS files are the data build's inputs.
+    buildenv.setup_check("psx", [os.path.join(ROOT, "port", "build", preset)], lfs=not why)
     if why:
         print("Data: %s left as it is (%s)" % (territory, why))
     elif buildenv.build_data(territory):
@@ -79,7 +84,6 @@ def main(argv):
                  % (territory, territory.lower(), " (the data was not built here: %s)" % why if why else ""))
     held = buildenv.hold_lock(lock_path(territory, version), "PS1 build of this configuration")
     cmake, ninja = buildenv.find_cmake(), buildenv.find_ninja()
-    preset = "psx-%s-%s" % (territory.lower(), version.lower())
     src = os.path.join(ROOT, "port", "psx")
     configure = [cmake, "--preset", preset, "-DCMAKE_MAKE_PROGRAM=" + ninja.replace("\\", "/"),
                  "-DPython3_EXECUTABLE=" + sys.executable.replace("\\", "/"),
@@ -87,6 +91,8 @@ def main(argv):
     print("PS1 build: %s %s%s" % (territory, version, " (identity-noline)" if noline else ""))
     for cmd in (configure, [cmake, "--build", "--preset", preset]):
         if subprocess.run(cmd, cwd=src).returncode != 0:
+            if cmd is configure:
+                buildenv.setup_diagnose("psx", lfs=False)
             print("PSX BUILD FAILED", file=sys.stderr)
             return 1
     cpe = os.path.join(ROOT, "out", territory, version, "version", "CD", "Spongey.cpe")
