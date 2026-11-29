@@ -79,6 +79,13 @@ lines are held to the first exe's log there; the [frame] lines are not
 compared, and the replay's own epochs still hold rng and ram where they can.
 Every run's [summary] blind_epochs must be 0: an epoch that compared
 nothing proves nothing.
+
+--keep-audio DIR keeps each run's audio dump as DIR/<log name>.wav
+(tier2_level7.wav, campaign.wav, campaign.replay.wav): the PCM that the
+run's [audio] line is the CRC of, for port/tools/audio_report.py (issue
+#104).  It needs --logs, which names the files.
+
+    run_tier.py --exe <exe> --tier1 --tier2 --logs L --keep-audio A
 """
 import argparse
 import difflib
@@ -316,6 +323,10 @@ def run_game(exe, args, env, timeout, log_path=None):
         if out and not out.endswith("\n"):
             out += "\n"
         out += audio_line(wav) + "\n"
+        # --keep-audio: the dump itself, named after the log it belongs to.
+        # A run that never wrote one ([audio] missing) keeps nothing.
+        if KEEP_AUDIO and log_path and wav.exists():
+            shutil.copyfile(wav, KEEP_AUDIO / (Path(log_path).stem + ".wav"))
     if log_path:
         Path(log_path).write_text(out, encoding="utf-8")
         Path(str(log_path) + ".stdout").write_text(game_out, encoding="utf-8")
@@ -472,6 +483,40 @@ KEEP = None         # --keep-artifacts: where passing routes leave <route>.rec.p
 REPLAY_FROM = None  # --replay-from: another exe's --keep-artifacts directory
 
 
+KEEP_AUDIO = None   # --keep-audio: where every run leaves its audio dump, <log name>.wav
+
+
+def prepare_owned_dir(flag, keep, others, owned, what):
+    """Make `keep` an empty directory this run owns, or say why not.  Only
+    the files `owned` accepts are removed, and never from a directory that
+    is or holds one of `others` ((description, path) pairs; a None path is
+    skipped)."""
+    for desc, other in others:
+        if other is not None and (keep == other or keep in other.parents):
+            return f"{flag} {keep} is {desc} or holds it - give it a directory of its own"
+    if not keep.exists():
+        keep.mkdir(parents=True)
+        return None
+    if not keep.is_dir():
+        return f"{flag} {keep} is not a directory"
+    entries = list(keep.iterdir())
+    strays = [p.name for p in entries if not owned(p)]
+    if strays:
+        return (f"{flag} {keep} holds files that are not {what} "
+                f"({', '.join(strays[:5])}{', ...' if len(strays) > 5 else ''}) - give it an empty directory")
+    for p in entries:
+        p.unlink()
+    return None
+
+
+def protected_dirs(exe, logs, baseline):
+    return [("--logs", Path(logs).resolve() if logs else None),
+            ("--compare-frames", baseline),
+            ("the repo", REPO.resolve()),
+            ("the current directory", Path.cwd().resolve()),
+            ("the exe's directory", exe.parent)]
+
+
 def prepare_keep_dir(keep, exe, logs, baseline):
     """Make `keep` an empty artifact directory, or say why not.  Emptied, not
     merged into: a route only writes its artifacts when it passes, so one left
@@ -481,27 +526,18 @@ def prepare_keep_dir(keep, exe, logs, baseline):
     removed, and never from a directory that is or holds --logs, the
     baseline, the repo, the exe or the current directory: this used to be
     an unconditional rmtree of whatever it was given (issue #61)."""
-    cwd = Path.cwd().resolve()
-    for what, other in (("--logs", Path(logs).resolve() if logs else None),
-                        ("--compare-frames", baseline),
-                        ("the repo", REPO.resolve()),
-                        ("the current directory", cwd),
-                        ("the exe's directory", exe.parent)):
-        if other is not None and (keep == other or keep in other.parents):
-            return f"--keep-artifacts {keep} is {what} or holds it - give it a directory of its own"
-    if not keep.exists():
-        keep.mkdir(parents=True)
-        return None
-    if not keep.is_dir():
-        return f"--keep-artifacts {keep} is not a directory"
-    entries = list(keep.iterdir())
-    strays = [p.name for p in entries if not (p.name.endswith(".rec.pad") or p.suffix == ".mcd")]
-    if strays:
-        return (f"--keep-artifacts {keep} holds files that are not artifacts "
-                f"({', '.join(strays[:5])}{', ...' if len(strays) > 5 else ''}) - give it an empty directory")
-    for p in entries:
-        p.unlink()
-    return None
+    return prepare_owned_dir("--keep-artifacts", keep, protected_dirs(exe, logs, baseline),
+                             lambda p: p.name.endswith(".rec.pad") or p.suffix == ".mcd", "artifacts")
+
+
+def prepare_audio_dir(keep, exe, logs, baseline, artifacts):
+    """Make `keep` an empty --keep-audio directory, or say why not.  Emptied
+    for prepare_keep_dir's reason: a dump left by an earlier run, of a level
+    this run skips or fails, would be measured as this build's.  Only *.wav
+    files are removed, under the same directory rules."""
+    return prepare_owned_dir("--keep-audio", keep,
+                             protected_dirs(exe, logs, baseline) + [("--keep-artifacts", artifacts)],
+                             lambda p: p.is_file() and p.suffix == ".wav", "audio dumps")
 
 
 def first_difference(a, b):
@@ -923,6 +959,9 @@ def main():
                     help="tier 1: instead of playing each route, replay the recording another exe "
                          "left in DIR (--keep-artifacts) and require no desync, the same streams "
                          "(needs --compare-frames with that exe's --logs) and the same memory card")
+    ap.add_argument("--keep-audio", metavar="DIR",
+                    help="keep every run's audio dump here as <log name>.wav, for "
+                         "port/tools/audio_report.py (needs --logs)")
     a = ap.parse_args()
     global TERRITORY
     TERRITORY = a.territory.upper()
@@ -959,6 +998,16 @@ def main():
         if err:
             print(err)
             return 2
+    if a.keep_audio:
+        if not a.logs:
+            ap.error("--keep-audio needs --logs (each dump is named after its run's log)")
+        global KEEP_AUDIO
+        audio = Path(a.keep_audio).resolve()
+        err = prepare_audio_dir(audio, exe, a.logs, BASELINE, KEEP)
+        if err:
+            print(err)
+            return 2
+        KEEP_AUDIO = audio
     if a.replay_from:
         # without the other exe's logs a cross replay would only prove "no
         # desync at the 300-vblank epochs" - the stream compare is the oracle
