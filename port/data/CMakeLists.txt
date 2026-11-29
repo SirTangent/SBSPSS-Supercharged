@@ -14,13 +14,13 @@
 #   Perl's hash order;
 # - there are no generated makefiles to rebuild every other run.
 #
-# No compiler: the converters are the committed port/tools/x64 exes (or,
-# with SBSP_DATA_TOOLS=vintage, the 1999 ones), built by port/CMakeLists.txt
-# ahead of time.  Each one but MkActor runs from the repo root, as under
+# No compiler: the converters are the committed port/tools/x64 exes, built
+# by port/CMakeLists.txt ahead of time (the 1999 ones were removed by issue
+# #105).  Each one but MkActor runs from the repo root, as under
 # make: scripts #include their defs by repo-relative path, MkLevel.ini's
 # BackGfxDir is relative, and parkgrab sorts by the paths it is given.
 #
-# port/build-data.cmd / .sh drive it (port/tools/data/build_data.py):
+# port/build-data.cmd drives it (port/tools/data/build_data.py):
 #   cmake --preset data-usa && cmake --build --preset data-usa
 cmake_minimum_required(VERSION 3.25)
 project(sbsp_data NONE)
@@ -29,8 +29,6 @@ get_filename_component(SBSP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 
 set(SBSP_TERRITORY USA CACHE STRING "Territory: USA or EUR")
 set_property(CACHE SBSP_TERRITORY PROPERTY STRINGS USA EUR)
-set(SBSP_DATA_TOOLS x64 CACHE STRING "Converters: x64 (port/tools/x64) or vintage (the 1999 exes)")
-set_property(CACHE SBSP_DATA_TOOLS PROPERTY STRINGS x64 vintage)
 set(SBSP_DATA_FINAL_DAT "" CACHE FILEPATH
     "Testing only: transtext reads this final.dat instead of lang.py's (an A/B against the make build's)")
 if(NOT SBSP_TERRITORY MATCHES "^(USA|EUR)$")
@@ -42,26 +40,27 @@ set(PY ${Python3_EXECUTABLE} -I)
 set(DATA_PY ${SBSP_ROOT}/port/tools/data)
 
 # --- Converters --------------------------------------------------------------
-# Paths from the repo root.  The x64 MkLevel reads MkLevel.ini from -c:; the
-# 1999 one from beside its exe.  MkActor packs frames through
-# system("lznp.exe ..."), found on the PATH (datastep.py run).
-set(_tools MkData Tga2Gfx scripter lznp MkActor MkLevel parkgrab transtext)
-if(SBSP_DATA_TOOLS STREQUAL "x64")
-    foreach(_t IN LISTS _tools)
-        set(TOOL_${_t} port/tools/x64/${_t}.exe)
-    endforeach()
-    set(MKLEVEL_CFG -c:tools/data/bin)
-elseif(SBSP_DATA_TOOLS STREQUAL "vintage")
-    foreach(_t MkData Tga2Gfx scripter parkgrab transtext)
-        set(TOOL_${_t} tools/${_t}.exe)
-    endforeach()
-    set(TOOL_MkLevel tools/data/bin/MkLevel.exe)
-    set(TOOL_MkActor tools/data/bin/MkActor.exe)
-    set(TOOL_lznp port/tools/lznp.exe)	# the 16-bit original cannot run
-    set(MKLEVEL_CFG)
-else()
-    message(FATAL_ERROR "SBSP_DATA_TOOLS is '${SBSP_DATA_TOOLS}': x64 or vintage")
+# Paths from the repo root.  MkLevel reads tools/data/bin/MkLevel.ini, from
+# -c:.  MkActor packs frames through system("lznp.exe ..."), found on the
+# PATH (datastep.py run).
+#
+# Until issue #105 SBSP_DATA_TOOLS chose between these and the 1999 exes.  A
+# tree configured before then still has it cached, and an old command line
+# may still pass it: say that it does nothing now, where silence would pass
+# an x64 build off as the 1999 tools'.
+if(DEFINED CACHE{SBSP_DATA_TOOLS})
+    if(NOT "$CACHE{SBSP_DATA_TOOLS}" STREQUAL "x64")
+        message(WARNING "SBSP_DATA_TOOLS=$CACHE{SBSP_DATA_TOOLS} is ignored: the 1999 converters and "
+                        "--vintage-tools were removed by issue #105, and this build runs port/tools/x64. "
+                        "c0c9a60e7 is the last commit that has them (port/docs/conv_pc.md).")
+    endif()
+    unset(SBSP_DATA_TOOLS CACHE)
 endif()
+set(_tools MkData Tga2Gfx scripter lznp MkActor MkLevel parkgrab transtext)
+foreach(_t IN LISTS _tools)
+    set(TOOL_${_t} port/tools/x64/${_t}.exe)
+endforeach()
+set(MKLEVEL_CFG -c:tools/data/bin)
 foreach(_t IN LISTS _tools)
     set(_exe ${SBSP_ROOT}/${TOOL_${_t}})
     if(NOT EXISTS ${_exe})
@@ -70,7 +69,7 @@ foreach(_t IN LISTS _tools)
     file(SIZE ${_exe} _size)
     if(_size LESS 4096)
         message(FATAL_ERROR "${TOOL_${_t}} is ${_size} bytes, an unmaterialised Git LFS pointer: "
-                            "git lfs pull --include \"port/tools/x64/*.exe,port/tools/lznp.exe\" "
+                            "git lfs pull --include \"port/tools/x64/*.exe\" "
                             "(port\\setup.cmd checks every prerequisite; --fix pulls the LFS files)")
     endif()
     set(EXE_${_t} ${_exe})

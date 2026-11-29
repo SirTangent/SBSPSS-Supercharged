@@ -239,18 +239,17 @@ with tempfile.TemporaryDirectory() as tmp:
         if os.path.lexists(os.path.join(tmp, name)):
             os.rmdir(os.path.join(tmp, name))
 
-    # cache_value, which the data step reads SBSP_DATA_TOOLS and
-    # SBSP_DATA_FINAL_DAT with
+    # cache_value, which the data step reads SBSP_DATA_FINAL_DAT with
     with open(os.path.join(tmp, "CMakeCache.txt"), "w") as f:
-        f.write("# comment\nSBSP_DATA_TOOLS:STRING=vintage\nSBSP_DATA_FINAL_DAT:FILEPATH=\n"
-                "SBSP_OTHER:FILEPATH=C:/a=b/final.dat\nSBSP_DATA_TOOLS_X:STRING=no\n")
-    for key, want in (("SBSP_DATA_TOOLS", "vintage"), ("SBSP_DATA_FINAL_DAT", ""),
+        f.write("# comment\nSBSP_TERRITORY:STRING=EUR\nSBSP_DATA_FINAL_DAT:FILEPATH=\n"
+                "SBSP_OTHER:FILEPATH=C:/a=b/final.dat\nSBSP_TERRITORY_X:STRING=no\n")
+    for key, want in (("SBSP_TERRITORY", "EUR"), ("SBSP_DATA_FINAL_DAT", ""),
                       ("SBSP_OTHER", "C:/a=b/final.dat"), ("SBSP_MISSING", None)):
         got = buildenv.cache_value(tmp, key)
         ok = got == want
         failed += not ok
         print("%s  cache_value %s%s" % ("pass" if ok else "FAIL", key, "" if ok else ": got %r" % (got,)))
-    ok = buildenv.cache_value(os.path.join(tmp, "nowhere"), "SBSP_DATA_TOOLS") is None
+    ok = buildenv.cache_value(os.path.join(tmp, "nowhere"), "SBSP_DATA_FINAL_DAT") is None
     failed += not ok
     print("%s  cache_value of a tree that is not there" % ("pass" if ok else "FAIL"))
 
@@ -581,10 +580,11 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         buildenv._setup_missing = saved_missing
 
-    # PR #112, second review.  The LFS files a build needs: not the x64
-    # converters under --vintage-tools, and a file that is not there at all
-    # is not one git lfs pull brings back
-    listed = {"port/tools/x64/MkData.exe": pointer, "port/tools/lznp.exe": b"MZ real",
+    # PR #112, second review.  The LFS files a build needs: the x64
+    # converters among them (always, since issue #105 removed
+    # --vintage-tools), and a file that is not there at all is not one git
+    # lfs pull brings back
+    listed = {"port/tools/x64/MkData.exe": pointer, "port/tools/x64/lznp.exe": b"MZ real",
               "Graphics/UI/+keyA.bmp": b"BM real", "data/CDData/Track1.Ixa": b"real"}
     lfs_root = os.path.join(tmp, "lfs2")
     for rel, content in listed.items():
@@ -594,14 +594,15 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         check_setup.ROOT = lfs_root
         check_setup.run = lambda cmd, **kw: (0, "\n".join(listed))
-        r_x64, r_vintage = check_setup.check_lfs_files(for_build=True), check_setup.check_lfs_files(True, vintage=True)
+        r_x64 = check_setup.check_lfs_files(for_build=True)
         os.remove(os.path.join(lfs_root, "data/CDData/Track1.Ixa"))
-        r_absent = check_setup.check_lfs_files(True, vintage=True)
         r_both = check_setup.check_lfs_files(for_build=True)
+        with open(os.path.join(lfs_root, "port/tools/x64/MkData.exe"), "wb") as f:
+            f.write(b"MZ real")                 # pulled: the deleted file is all that is left
+        r_absent = check_setup.check_lfs_files(for_build=True)
     finally:
         check_setup.run, check_setup.ROOT = saved_run, saved_root
     for label, ok in (("an unpulled x64 converter stops a build", r_x64.status == check_setup.MISSING),
-                      ("but not one whose data is built with --vintage-tools", r_vintage.status == check_setup.OK),
                       ("a deleted LFS file is 'not in the working tree', with git restore and no git lfs pull",
                        r_absent.status == check_setup.MISSING and "not in the working tree" in r_absent.detail
                        and "git restore" in r_absent.fix and r_absent.fixer == ""),
@@ -660,20 +661,15 @@ try:
         unknown_code = check_setup.main(["--nope"])
 finally:
     check_setup.checks = saved_checks
-saved_tools = buildenv.data_tools
-try:
-    buildenv.data_tools = lambda t: "vintage" if t == "USA" else "x64"
-    lfs_kinds = (buildenv.setup_lfs([]), buildenv.setup_lfs(["USA"]), buildenv.setup_lfs(["USA", "EUR"]))
-finally:
-    buildenv.data_tools = saved_tools
+lfs_kinds = (buildenv.setup_lfs([]), buildenv.setup_lfs(["USA"]), buildenv.setup_lfs(["USA", "EUR"]))
 for label, ok in (("a CMake that was found but is too old is named", r_skipped.detail ==
                    "no CMake 3.28 or newer; skipped C:\\old\\cmake.exe (the PATH): version 3.20"),
                   ("--help, -h and /? print the usage and exit 0",
                    help_codes == [0, 0, 0] and usage_out.getvalue().count("setup --fix") == 3),
                   ("an unknown argument still exits 1, its usage on stderr",
                    unknown_code == 1 and usage_err.getvalue().count("setup --fix") == 1),
-                  ("no data built: no LFS check; all vintage: without the x64 converters; else all",
-                   lfs_kinds == (False, "vintage", True))):
+                  ("no data built: no LFS check; else all the build's LFS files",
+                   lfs_kinds == (False, True, True))):
     failed += not ok
     print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
 

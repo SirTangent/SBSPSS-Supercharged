@@ -50,8 +50,6 @@ LFS_DOCS = "docs/"
 # and these are the key caps' masters, which only stretch_keycaps.py reads:
 # setup wants them, a build does not
 LFS_MASTERS = "port/art/"
-# the rebuilt converters, which a --vintage-tools data build does not run
-LFS_X64 = "port/tools/x64/"
 # What a build script checks before the first configure of a tree
 # (buildenv.setup_check): "pc" is everything a PC build uses, "data" and
 # "psx" only what theirs do - no compiler, no SDK.  "all" is setup itself.
@@ -235,11 +233,10 @@ def some(files):
     return ", ".join(files[:3]) + (" and %d more" % (len(files) - 3) if len(files) > 3 else "")
 
 
-def check_lfs_files(for_build=False, vintage=False):
+def check_lfs_files(for_build=False):
     """`for_build`: a build script's question, not setup's.  A build does
     not run git, so a tree git cannot list is not its error, and it reads
-    neither the documentation's images nor the key caps' masters - nor,
-    with `vintage` (--vintage-tools), the x64 converters."""
+    neither the documentation's images nor the key caps' masters."""
     rc, out = run(["git", "lfs", "ls-files", "-n"], cwd=ROOT)
     if rc != 0:
         if for_build:
@@ -248,7 +245,7 @@ def check_lfs_files(for_build=False, vintage=False):
                       "clone the repository, then run git lfs pull in it")
     files = [line.strip() for line in out.splitlines() if line.strip()]
     if for_build:
-        files = [f for f in files if not f.startswith((LFS_DOCS, LFS_MASTERS) + ((LFS_X64,) if vintage else ()))]
+        files = [f for f in files if not f.startswith((LFS_DOCS, LFS_MASTERS))]
     build = [f for f in files if not f.startswith(LFS_DOCS)]
     # A file that is not there at all (deleted, or left out of a sparse
     # checkout) is not a pointer, and git lfs pull does not bring it back
@@ -478,10 +475,9 @@ def fix_visual_studio(installs):
 
 def checks(scope="all", lfs=True, archs=("x64",)):
     """(the results, vswhere's installs).  `scope` is one of SCOPES.  `lfs`
-    is which LFS files a build needs: True, "vintage" (not the x64
-    converters: its data is built with --vintage-tools) or False (none: it
-    was told to leave the data as it is).  `archs` are the architectures
-    built, for the toolset's and the SDK's libraries."""
+    is whether a build needs the LFS files: False for one that was told to
+    leave the data as it is.  `archs` are the architectures built, for the
+    toolset's and the SDK's libraries."""
     results = [check_python()]
     if scope == "all":
         git = check_git()
@@ -489,7 +485,7 @@ def checks(scope="all", lfs=True, archs=("x64",)):
         results += [git, check_lfs_files() if git.status == OK else
                     Result("Git LFS files", WARN, "not checked: it needs Git and Git LFS (above)")]
     elif lfs:
-        results.append(check_lfs_files(for_build=True, vintage=lfs == "vintage"))
+        results.append(check_lfs_files(for_build=True))
     if sys.platform != "win32":
         results.append(Result("Platform", MISSING, "%s: the build runs on Windows only, for now" % sys.platform))
         return results, []
