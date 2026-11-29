@@ -2047,6 +2047,8 @@ buffers and the fixture byte-identically; an LFS pointer standing in for
 the exe fails it too.  CI's two test jobs check out without LFS (the
 133 MB track stays with the data job and its cache), so each fetches that
 one 22 KB object with `git lfs pull --include port/tools/lznp.exe`.
+(Issue #105 removed that exe and this test; `lznp_x64_exe_matches_source`
+holds `port/tools/x64/lznp.exe` to the same check, below.)
 `stretch_keycaps.py --check` was already a CI step.
 
 Two findings of the review were fixed before this change: the ClearImage
@@ -3520,9 +3522,12 @@ the rebuild was proved, and that proof is done (x64 data tools, above).
 - `port/tools/lznp.exe` in build.yml's LFS pull and in `port/data`'s
   pointer hint.
 
-A data tree last configured with `SBSP_DATA_TOOLS=vintage` keeps the
-variable in its cache, unread.  Its converter paths change, so its next
-build reruns every step that runs a converter, with the x64 tools.
+A data tree last configured with `SBSP_DATA_TOOLS=vintage` still has the
+variable in its cache, and an old command line may still pass it.
+`port/data` warns once that it is ignored, naming #105 and the commit
+below, and drops it from the cache: silence would pass an x64 build off as
+the 1999 tools'.  The tree's converter paths change, so its next build
+reruns every step that runs a converter, with the x64 tools.
 
 **What stays:**
 - `tools/Data/bin/MkLevel.ini`, which the x64 MkLevel reads through

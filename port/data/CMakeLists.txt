@@ -43,6 +43,19 @@ set(DATA_PY ${SBSP_ROOT}/port/tools/data)
 # Paths from the repo root.  MkLevel reads tools/data/bin/MkLevel.ini, from
 # -c:.  MkActor packs frames through system("lznp.exe ..."), found on the
 # PATH (datastep.py run).
+#
+# Until issue #105 SBSP_DATA_TOOLS chose between these and the 1999 exes.  A
+# tree configured before then still has it cached, and an old command line
+# may still pass it: say that it does nothing now, where silence would pass
+# an x64 build off as the 1999 tools'.
+if(DEFINED CACHE{SBSP_DATA_TOOLS})
+    if(NOT "$CACHE{SBSP_DATA_TOOLS}" STREQUAL "x64")
+        message(WARNING "SBSP_DATA_TOOLS=$CACHE{SBSP_DATA_TOOLS} is ignored: the 1999 converters and "
+                        "--vintage-tools were removed by issue #105, and this build runs port/tools/x64. "
+                        "c0c9a60e7 is the last commit that has them (port/docs/conv_pc.md).")
+    endif()
+    unset(SBSP_DATA_TOOLS CACHE)
+endif()
 set(_tools MkData Tga2Gfx scripter lznp MkActor MkLevel parkgrab transtext)
 foreach(_t IN LISTS _tools)
     set(TOOL_${_t} port/tools/x64/${_t}.exe)
