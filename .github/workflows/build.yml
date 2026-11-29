@@ -142,8 +142,11 @@ jobs:
       TERRITORY: EUR
     steps: *data-steps
 
-  # The PC port, clang-cl (issue #39 made it the only toolchain): LLVM under
-  # C:\Program Files, Visual Studio's MSVC build tools + Windows SDK (VS 2026
+  # The PC port, clang-cl (issue #39 made it the only toolchain): the first
+  # clang-cl new enough for the runner's MSVC toolset - LLVM under
+  # C:\Program Files, else Visual Studio's own (PR #112: the image's LLVM
+  # 20.1.8 fell behind its MSVC 14.52, whose standard library asks for
+  # Clang 22) -, Visual Studio's MSVC build tools + Windows SDK (VS 2026
   # under C:\Program Files\Microsoft Visual Studio\18 on windows-latest since
   # 2026-09), the runner's CMake, Ninja and Python, and the SDL3 VC /
   # Vulkan-Headers packages port/cmake/deps_vc.cmake fetches - no MSYS2.
@@ -179,20 +182,23 @@ jobs:
     steps: &pc-steps
       - uses: actions/checkout@v7
 
-      # the unit tests lznp_exe_matches_source and datatools_exe_matches_source
-      # compare the committed port/tools/lznp.exe and port/tools/x64/*.exe
-      # with the tools built from their sources; they are LFS objects (22 KB,
-      # ~0.5 MB each), pointers without this, and the tests fail on a pointer.
+      # the unit tests lznp_x64_exe_matches_source and
+      # datatools_exe_matches_source compare the committed port/tools/x64/*.exe
+      # with the tools built from their sources; they are LFS objects (0.5 to
+      # 1.7 MB each), pointers without this, and the tests fail on a pointer.
       # Only those files - the 133MB track stays with the data job.
       - name: Fetch the rebuilt tools (LFS)
         shell: bash
-        run: git lfs pull --include "port/tools/lznp.exe,port/tools/x64/*.exe"
+        run: git lfs pull --include "port/tools/x64/*.exe"
 
       - uses: actions/download-artifact@v8
         with:
           name: sbsp-data-${{ env.TERRITORY }}-${{ env.VERSION }}
           path: out/
 
+      # the LLVM release's version; the configure output's "clang-cl:" line
+      # names the compiler the build took, which is Visual Studio's when
+      # this one is too old for the MSVC toolset
       - name: Toolchain versions
         run: |
           & "C:\Program Files\LLVM\bin\clang-cl.exe" --version

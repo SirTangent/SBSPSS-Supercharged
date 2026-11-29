@@ -8,12 +8,14 @@ was under make, so callers don't change:
     build-data [usa|eur]              default usa
     build-data <preset>               debug|final|usa-*|eur-*, as build-pc; the variant is ignored
     build-data USA|EUR DEBUG|FINAL    the version is ignored too
-    ... --vintage-tools               any form: the 1999 converters, not port/tools/x64
+
+The converters are the committed port/tools/x64 exes (issue #48); the
+1999 ones and --vintage-tools were removed by issue #105.
 
 The data is per territory only: makefile.gfx never depended on the
 variant, and a DEBUG and a FINAL exe read the same out/<T>/cd.  Each
-build passes the converter set and clears the test-only final.dat
-override, so neither carries over from an earlier configure.
+build clears the test-only final.dat override, so it does not carry over
+from an earlier configure.
 
 CMake and Ninja come from port/tools/buildenv.py, as for the PC build: the
 PATH, else Visual Studio's "C++ CMake tools for Windows" (issue #98).
@@ -36,18 +38,15 @@ TOOLS = ["MkData", "Tga2Gfx", "scripter", "lznp", "MkActor", "MkLevel", "parkgra
 
 
 def usage():
-    print("usage: build-data [usa|eur] | [usa-|eur-]debug|final | USA|EUR DEBUG|FINAL  [--vintage-tools]",
+    print("usage: build-data [usa|eur] | [usa-|eur-]debug|final | USA|EUR DEBUG|FINAL",
           file=sys.stderr)
     sys.exit(1)
 
 
 def parse(argv):
-    vintage = False
     words = []
     for a in argv:
-        if a == "--vintage-tools":
-            vintage = True
-        elif a.startswith("-"):
+        if a.startswith("-"):
             usage()			# a mistyped option is never a territory
         else:
             words.append(a.lower())
@@ -65,7 +64,7 @@ def parse(argv):
             usage()
     else:
         usage()
-    return territory, vintage
+    return territory
 
 
 def check_tools():
@@ -74,19 +73,19 @@ def check_tools():
         if not os.path.isfile(exe) or os.path.getsize(exe) < 4096:
             sys.exit("ERROR: port/tools/x64/%s.exe is missing or an unmaterialised Git LFS pointer.\n"
                      "       Run: git lfs pull --include \"port/tools/x64/*.exe\"\n"
-                     "       (or add --vintage-tools to build with the 1999 converters)" % t)
+                     "       port\\setup.cmd checks every prerequisite; --fix pulls the LFS files." % t)
 
 
 def main(argv):
     sys.stdout.reconfigure(line_buffering=True)		# before CMake's output, also into a log
-    territory, vintage = parse(argv)
+    territory = parse(argv)
     preset = "data-" + territory.lower()
     print("Data build: TERRITORY=%s -> out/%s" % (territory, territory))
-    if vintage:
-        print("Converters: the 1999 Win32 exes (--vintage-tools)")
-    else:
-        check_tools()
-        print("Converters: port/tools/x64 (%s)" % ", ".join(TOOLS))
+    # before this tree's first configure: all a data build needs, at once
+    # (port\setup.cmd's checks, nothing fixed)
+    buildenv.setup_check("data", [buildenv.data_tree(territory)])
+    check_tools()
+    print("Converters: port/tools/x64 (%s)" % ", ".join(TOOLS))
 
     # Until issue #15 three makefile.gfx recipes redirected to `nul`, which
     # MSYS2's sh made a real file that Explorer and del cannot remove; trees
@@ -115,10 +114,12 @@ def main(argv):
     # first python on the PATH, which may be another one (PR #100 review)
     configure = [cmake, "--preset", preset, "-DCMAKE_MAKE_PROGRAM=" + ninja.replace("\\", "/"),
                  "-DPython3_EXECUTABLE=" + sys.executable.replace("\\", "/"),
-                 "-DSBSP_DATA_TOOLS=" + ("vintage" if vintage else "x64"), "-DSBSP_DATA_FINAL_DAT="]
+                 "-DSBSP_DATA_FINAL_DAT="]
     for cmd in (configure, [cmake, "--build", "--preset", preset]):
         r = subprocess.run(cmd, cwd=src, env=env)
         if r.returncode != 0:
+            if cmd is configure:
+                buildenv.setup_diagnose("data")
             return r.returncode
     held.close()
     print("Data build complete: out/%s (PC data: out/%s/cd)" % (territory, territory))

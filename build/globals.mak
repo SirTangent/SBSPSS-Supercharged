@@ -154,7 +154,10 @@ export Path =		$(TOOL_DIR);$(CYG_BIN_DIR);$(PSYQ_BIN_DIR);$(PERL_BIN_DIR)
 #	response file and key caps, makefile.gaz's padicon list and
 #	SBSP_IDENTITY_NOLINE) only ever ran under it: to run either makefile
 #	again, restore that section from `git show b18af743b:build/globals.mak`
-#	and use MSYS2's make 4.x.  Any other make stops here with one message,
+#	and use MSYS2's make 4.x.  The 1999 data converters the pins above name
+#	were deleted by issue #105 (c0c9a60e7 has them), so the restored section
+#	runs only with the port/tools/x64 ones: its SBSP_VINTAGE_TOOLS=1 and its
+#	port/tools lznp no longer work.  Any other make stops here with one message,
 #	as the section's two guards made it, instead of failing on the 1999
 #	tools one recipe at a time.
 ifeq ($(filter 3.79%,$(MAKE_VERSION)),)

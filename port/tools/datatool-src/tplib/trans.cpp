@@ -1,7 +1,7 @@
 /*	trans.cpp - transtext's text databases (issue #48); the rules are in
-	trans.h.  The addresses are the 1999 transtext.exe's, where each piece was
-	read off; its messages are kept word for word.
-*/
+	trans.h.  The addresses are the 1999 transtext.exe's (in tools/ until issue
+	#105; c0c9a60e7 has it), where each piece was read off; its messages are
+	kept word for word. */
 #include <string.h>
 #include <fstream>
 

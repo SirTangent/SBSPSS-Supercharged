@@ -11,9 +11,11 @@ C:\\msys64: each tool comes from, in order,
 A CMake older than MIN_CMAKE is skipped (the presets are schema 8, which
 needs 3.28; Visual Studio 2019's bundled CMake is 3.20).
 
-Also here, because the three scripts share them: the data step that
+Also here, because the three scripts share them: the setup check each runs
+before a tree's first configure (setup_check: check_setup.py's checks,
+nothing fixed) and after a configure that failed (setup_diagnose); the data step that
 build_pc.py and psx/build_psx.py run ahead of their own build (no_data,
-data_left_alone, data_tools, build_data), cache_value, and the lock that makes a second build of one
+data_left_alone, build_data), cache_value, and the lock that makes a second build of one
 tree wait for the first (hold_lock).
 """
 import errno
@@ -87,9 +89,11 @@ def find_cmake():
         if v and v >= MIN_CMAKE:
             return exe
         tried.append("%s (%s): %s" % (exe, where, "version %d.%d" % v if v else "doesn't run"))
-    sys.exit("no CMake %d.%d or newer.  Install Visual Studio 2022's \"C++ CMake tools for Windows\"\n"
-             "component (Visual Studio Installer > Modify > Desktop development with C++), put a CMake on\n"
-             "the PATH, or set SBSP_CMAKE to a cmake.exe.%s"
+    sys.exit("no CMake %d.%d or newer.  Add Visual Studio's \"C++ CMake tools for Windows\" component\n"
+             "(Visual Studio Installer > More > Import configuration, with the repository's .vsconfig); if it\n"
+             "is there but too old (listed below), update Visual Studio: 2022 brings CMake 3.28 from 17.9.\n"
+             "Or put a CMake on the PATH, or set SBSP_CMAKE to a cmake.exe.  port\\setup.cmd checks every\n"
+             "prerequisite.%s"
              % (MIN_CMAKE + ("".join("\n  skipped " + t for t in tried),)))
 
 
@@ -97,8 +101,74 @@ def find_ninja():
     for exe, _ in _candidates("ninja", "SBSP_NINJA", "Ninja"):
         if os.path.isfile(exe):
             return exe
-    sys.exit("no Ninja.  Install Visual Studio 2022's \"C++ CMake tools for Windows\" component,\n"
-             "put a ninja.exe on the PATH, or set SBSP_NINJA to one.")
+    sys.exit("no Ninja.  Add Visual Studio's \"C++ CMake tools for Windows\" component (the repository's\n"
+             ".vsconfig lists it), put a ninja.exe on the PATH, or set SBSP_NINJA to one.  port\\setup.cmd\n"
+             "checks every prerequisite.")
+
+
+SETUP_CHECK_ENV = "SBSP_SETUP_CHECK"
+
+
+def setup_check_off():
+    """Whether the build scripts' setup check is off: SBSP_SETUP_CHECK is a
+    false word, a script up the process tree has run it already ("DONE"),
+    or this is CI, whose runner image is what it is."""
+    value = os.environ.get(SETUP_CHECK_ENV, "").strip().upper()
+    # CI=false or CI=0, which some shells export, is not CI
+    in_ci = os.environ.get("CI", "").strip().upper() not in ENV_FALSE
+    return value in ("0", "OFF", "NO", "FALSE", "N", "DONE") or in_ci
+
+
+def configured(tree):
+    """Whether a tree's last configure succeeded.  CMake writes
+    CMakeCache.txt for one that failed too; build.ninja only once it
+    generates."""
+    return all(os.path.isfile(os.path.join(tree, f)) for f in ("CMakeCache.txt", "build.ninja"))
+
+
+def setup_lfs(territories):
+    """Whether a build needs the LFS files, for setup_check's `lfs`:
+    `territories` are those whose data it builds first.  False for none,
+    else True."""
+    return bool(territories)
+
+
+def _setup_missing(scope, lfs, archs, why):
+    """Run check_setup.py's checks for `scope` and print its report when
+    something is missing.  Returns the number missing.  Nothing is fixed
+    from a build: that is port\\setup.cmd --fix, asked for by name."""
+    import check_setup          # here: check_setup imports this module
+    results, _ = check_setup.checks(scope, lfs, archs)
+    missing = [r for r in results if r.status == check_setup.MISSING]
+    if missing:
+        print("=== setup check (%s) ===" % why, flush=True)
+        check_setup.report(results)
+        print("\n%d missing: nothing was built. port\\setup.cmd checks again, and port\\setup.cmd --fix fixes "
+              "what it can.\n(%s=OFF builds without this check.)" % (len(missing), SETUP_CHECK_ENV), flush=True)
+    return len(missing)
+
+
+def setup_check(scope, trees, lfs=True, archs=("x64",), stale=False):
+    """Before the first configure of any of `trees`: everything the build
+    needs, checked at once, where the build's own errors name one missing
+    thing at a time.  A tree whose configure has succeeded (configured)
+    has shown the machine can build it, so its later builds do not pay for
+    this; `stale` says one of them is about to be configured afresh for
+    another toolchain, which that configure never showed."""
+    if setup_check_off() or (not stale and all(configured(t) for t in trees)):
+        return
+    if _setup_missing(scope, lfs, archs, "the first build of this tree"):
+        sys.exit(1)
+    print("=== setup check (the first build of this tree): ok ===", flush=True)
+    os.environ[SETUP_CHECK_ENV] = "DONE"       # for the scripts this one runs
+
+
+def setup_diagnose(scope, lfs=True, archs=("x64",)):
+    """After a configure that failed: the whole list, if the machine is
+    why.  Says nothing when the setup check passed earlier in this run, or
+    finds nothing missing - the failure is then CMake's own to explain."""
+    if not setup_check_off():
+        _setup_missing(scope, lfs, archs, "the configure failed")
 
 
 def ctest_for(cmake):
@@ -198,19 +268,9 @@ def data_tree(territory):
     return os.path.join(PORT, "build", "data-" + territory.lower())
 
 
-def data_tools(territory):
-    """The converter set the territory's data tree was last configured with,
-    "x64" or "vintage" ("x64" for a tree that does not exist yet)."""
-    return cache_value(data_tree(territory), "SBSP_DATA_TOOLS") or "x64"
-
-
 def build_data(territory):
     """Run the territory's data build (data/build_data.py) under this Python
     and return its exit code.  Up to date, it is a configure and a Ninja
-    run that finds nothing to do.  It keeps the converters the tree was
-    built with: data built with --vintage-tools is not rebuilt with the x64
-    ones because a PC build came after it."""
+    run that finds nothing to do."""
     cmd = [sys.executable, "-I", os.path.join(PORT, "tools", "data", "build_data.py"), territory.lower()]
-    if data_tools(territory) == "vintage":
-        cmd.append("--vintage-tools")
     return subprocess.run(cmd).returncode
