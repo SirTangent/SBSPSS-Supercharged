@@ -3493,6 +3493,121 @@ Checked against a build of the tree before this change:
 - an output and a working directory with spaces in their paths give the
   same bank.
 
+## XM voice volumes: the original player's arithmetic (issue #104)
+
+The port's XM player worked a voice's volume out as one product of its
+terms on a scale where 0x3FFF is full.  The original `XMPLAY.LIB` does it
+in coarse integer steps, and the game was mixed against those.  The port's
+music and sound effects therefore played 0.3 dB to 0.5 dB louder than the
+PlayStation's.  `xm_seq.cpp` (`updateChannelOutput`) now uses the
+library's steps, read from the linked PlayStation executable (`ApplyEffs`,
+`DoVol`, `DoPan`, `UpdateHardware`, `IntVols`, `DoDolbySS`):
+
+```
+DoVol = fade * env * vol >> 23     fade 0..0x7FFF, env 0..256, vol 0..64
+s     = DoVol * songVol >> 7       songVol 0x80 unless a Gxx sets it
+s     = s * masterVol >> 7         masterVol 0..128 (XM_SetMasterVol)
+left  = s * (255 - pan)            pan 0..255, after the song's pan offset
+right = s * pan
+```
+
+| Note | Before | Now (and on PS1) |
+|---|---|---|
+| volume 64, pan 128, master 95 (the game's default) | 6079 / 6079 | 5842 / 5888 |
+| volume 64, pan 128, master 128 | 8191 / 8191 | 8001 / 8064 |
+| volume 32, pan 128, master 95 | 3039 / 3039 | 2921 / 2944 |
+| volume 16, pan 128, master 95 | 1519 / 1519 | 1397 / 1408 |
+
+`DoVol` is `vol - 1` for every note the shipped songs play, since none has
+a volume envelope, so a quiet note loses more than a loud one.
+
+**The volume step.**  The library does not write a new volume straight to
+the voice.  A note that has just been keyed on starts at its target.  On
+every later tick each side moves one step toward the target (`IntVols`,
+`slewVolume` in the port):
+
+- upward, it closes a quarter of the gap, plus one;
+- downward, it lands a quarter of the gap, plus one, *above* the target.
+  A falling volume therefore drops by three quarters a tick and then
+  rests one above where it was going.  That is the library's arithmetic,
+  and the port copies it.
+
+The fade (`XmChannelState::fadeout`) is now on the library's scale,
+0x7FFF down, and a tick's volume uses the fade before that tick's step,
+as `ApplyEffs` does.  The envelope value is on the library's 0..256 scale.
+The song's pan offset is added before the pan envelope, not after.
+
+**Not copied.**
+- On a PAL machine the library also runs the volume step on the one
+  update in six that carries no tick.  The port steps once a tick in both
+  territories, so EUR volumes settle a fifth slower than the original's.
+- A centred voice under a full-right pan envelope point gets pan 256,
+  which makes the library's left volume negative.  The port uses 0.  No
+  shipped instrument has an envelope.
+- Gxx (set song volume) is in the library and not in the port.  No
+  shipped song uses it.
+
+**How it was checked.**
+- `xm_test` pins the numbers above, the step sequence of a volume change
+  on a held note, a new note starting at its target, the resting point,
+  both pan ends and mono.  The numbers in the test are worked by hand
+  from the disassembly.
+- The PlayStation build itself, in DuckStation, stopped at
+  `UpdateHardware` once a tick with a GDB breakpoint: 6,300 ticks over
+  levels 1-1, 1-2, 2-3, 3-1 and 5-1.  All 29,288 target volume pairs
+  equal the chain above for the channel's volume, pan, fade and master
+  volume.  All 27,119 steps equal `IntVols`, and all 1,897 new notes
+  start at their target.
+- The same four levels recorded from the PlayStation build and dumped
+  from the PC with no input, compared over the stretches where the two
+  agree (correlation above 0.95, 12 to 97 windows a level).  PC level
+  over PS1 level:
+
+  | Level | Before, left / right | Now, left / right |
+  |---|---|---|
+  | 1-1 | +0.46 / +0.38 dB | 0.00 / 0.00 dB |
+  | 1-2 | +0.47 / +0.40 dB | +0.04 / +0.04 dB |
+  | 3-1 | +0.53 / +0.43 dB | +0.11 / +0.10 dB |
+  | 5-1 | +0.37 / +0.30 dB | -0.02 / -0.02 dB |
+
+- Every Tier 1 route and all 25 Tier 2 levels, before and after: the
+  `[scene]` and `[frame]` lines of all 34 logs are identical, and every
+  `[audio]` crc changed.  The runs led by music are 0.3 dB to 0.5 dB
+  quieter.
+
+**Clipping.**  The issue was filed for clipped audio.  Most of that turned
+out not to be the XM player:
+
+- With the speech track left out (a data folder without `TRACK1.IXA`),
+  the 25 level runs hold 2,218 samples at the ceiling before and 1,598
+  now, in 11 levels before and 10 now.  No run has more than before.
+  Level 5-1 keeps most of them (1,762, now 1,296).  What is left is what
+  these volumes add up to; the PlayStation recording of 5-1 touches the
+  ceiling too.
+- With speech, the 34 harness runs hold 594,919 before and 594,286 now.
+  That is XA speech and movie sound, which this change does not touch.  The
+  walk into Sandy's first line in level 1-2 has 2,995 ceiling samples a
+  side on the PC and 1,260 on the PlayStation.  The PlayStation also
+  clips the boot movies, but at +31,997 / -31,999: it saturates the CD
+  mixer's output to 16 bits before the CD volume, and the port does not.
+  Issue #115 is that path.
+
+**Tools.**
+- `run_tier.py --keep-audio DIR` keeps each run's dump as
+  `DIR/<log name>.wav`.  It needs `--logs`, and empties `DIR` of `.wav`
+  files first, under `--keep-artifacts`' directory rules.
+- `port/tools/audio_report.py` reads those dumps:
+  - `report` gives length, peak, RMS, samples at the ceiling, the flat
+    runs they form and the largest step between two samples;
+  - `compare` puts two builds' dumps side by side;
+  - `logs` holds two `--logs` directories to the same `[scene]` and
+    `[frame]` lines, so an audio change is shown to change nothing else;
+  - `cut` copies a stretch of a dump for listening.
+- A clipped sample is +32765 or -32766, not 32767: the mix is clamped to
+  16 bits and then scaled by the main volume 0x3FFF.
+- `walk_right.pad` taps CROSS every 90 vblanks, which dismisses a speech
+  line 0.17 s after it starts.  To hear a line out, hold RIGHT only.
+
 ## Not changed (accepted by `-fpermissive -std=gnu++98`)
 
 - String-literal → `char*` conversions (pervasive; `-Wno-write-strings`).

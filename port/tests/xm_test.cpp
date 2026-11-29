@@ -746,6 +746,136 @@ int main()
 								snap[u].instr, snap[u].volume, snap[u].pan,
 								snap[u].keyOff, snap[u].active);
 		}
+
+		/*	--- voice volumes: XMPLAY.LIB's integer chain and its volume
+			step (issue #104).  Every number below is worked by hand from
+			the PlayStation library's ApplyEffs / DoVol / IntVols, not from
+			the port's code:
+				level = (0x7FFF * 256 * vol >> 23) * master >> 7
+				left = level * (255 - pan), right = level * pan
+			vol 64 at master 95 (the game's default music volume) is level
+			46, at master 128 level 63; vol 32 at master 95 is level 23.
+			As above, update n is tick (n-1)%6 of row (n-1)/6.  */
+		{
+			auto volOf = [](int voice, int *l, int *r)
+			{
+				*l = g_spuVoice[voice].volL;
+				*r = g_spuVoice[voice].volR;
+			};
+			int l, r;
+
+			/*	Channel 0: a centred note at volume 64; row 1 sets the held
+				note to volume 32; row 2 sets it back to 64.  Channel 1: a
+				note panned hard left, then in row 1 a NEW note hard right.  */
+			static const Cell play[5] = {
+				{ 0, 0, 49, 1, 0x50, 0,    0    },
+				{ 0, 1, 49, 2, 0x50, 0x08, 0x00 },
+				{ 1, 0, 0,  0, 0x30, 0,    0    },
+				{ 1, 1, 61, 0, 0,    0x08, 0xFF },
+				{ 2, 0, 0,  0, 0x50, 0,    0    },
+			};
+			size_t n = buildPxm(mod, 3, play, 5);
+			check(XmParseModule(mod, n, 0, XM_UseXMPanning) == 0, "volume: synthetic PXM parses");
+			int id = XM_Init(vab, 0, -1, 0, XM_Loop, -1, XM_Music, 0);
+			check(id >= 0, "volume: XM_Init");
+			if (id >= 0)
+			{
+				XM_SetMasterVol(id, 95);		/* before the first tick, as playSong() does */
+				g_xmSongSlot[id]->tickAccumHz = 0;
+				/*	the held note's two sides, updates 1..19: the new note at
+					its target, six ticks of steps down to 2921 / 2944 (each
+					lands a quarter of the gap, plus one, above the target),
+					six of steps up to 5842 / 5888 (each closes a quarter of
+					the gap, plus one), and the looped pattern's new note  */
+				static const int wantL[20] = { 0,
+					5842, 5842, 5842, 5842, 5842, 5842,
+					3652, 3104, 2967, 2933, 2925, 2923,
+					3653, 4201, 4612, 4920, 5151, 5324,
+					5842 };
+				static const int wantR[20] = { 0,
+					5888, 5888, 5888, 5888, 5888, 5888,
+					3681, 3129, 2991, 2956, 2948, 2946,
+					3682, 4234, 4648, 4959, 5192, 5367,
+					5888 };
+				bool held = true, hardLeft = true, hardRight = true;
+				for (int u = 1; u <= 19; u++)
+				{
+					XM_Update();
+					volOf(0, &l, &r);
+					if (l != wantL[u] || r != wantR[u])
+					{
+						held = false;
+						std::printf("  (volume update %d: %d / %d, expected %d / %d)\n",
+									u, l, r, wantL[u], wantR[u]);
+					}
+					volOf(1, &l, &r);
+					if (u <= 6)
+						hardLeft = hardLeft && l == 46 * 255 && r == 0;
+					else if (u <= 18)
+						hardRight = hardRight && l == 0 && r == 46 * 255;
+				}
+				check(wantL[1] == 46 * 127 && wantR[1] == 46 * 128,
+					  "volume: the table's first entry is level 46 at pan 128");
+				check(held, "volume: a full-volume centred note at master 95 is 5842 / 5888, "
+							"and a volume change on the held note steps as the library's does");
+				check(hardLeft, "volume: pan 0 is level * 255 on the left and nothing on the right");
+				check(hardRight, "volume: a new note starts at its target (pan 255: all right), "
+								 "without stepping from the old note's volume");
+				XM_Quit(id);
+			}
+
+			/*	One held note.  Master 128 first (XM_Init's own), then 95 once
+				it is sounding: a falling volume rests ONE ABOVE its target,
+				which is the library's arithmetic, not a rounding slip here.  */
+			static const Cell hold[1] = { { 0, 0, 49, 1, 0x50, 0, 0 } };
+			n = buildPxm(mod, 4, hold, 1);
+			check(XmParseModule(mod, n, 0, XM_UseXMPanning) == 0, "volume: second PXM parses");
+			id = XM_Init(vab, 0, -1, 0, XM_NoLoop, -1, XM_Music, 0);
+			check(id >= 0, "volume: second XM_Init");
+			if (id >= 0)
+			{
+				g_xmSongSlot[id]->tickAccumHz = 0;
+				XM_Update();
+				volOf(0, &l, &r);
+				check(l == 63 * 127 && r == 63 * 128 && l == 8001 && r == 8064,
+					  "volume: a full-volume centred note at master 128 is 8001 / 8064");
+				XM_SetMasterVol(id, 95);
+				static const int fallL[7] = { 6382, 5978, 5877, 5851, 5845, 5843, 5843 };
+				static const int fallR[7] = { 6433, 6025, 5923, 5897, 5891, 5889, 5889 };
+				bool fall = true;
+				for (int k = 0; k < 20; k++)
+				{
+					XM_Update();
+					volOf(0, &l, &r);
+					int want = k < 7 ? k : 6;
+					if (l != fallL[want] || r != fallR[want])
+					{
+						fall = false;
+						std::printf("  (volume fall step %d: %d / %d, expected %d / %d)\n",
+									k + 1, l, r, fallL[want], fallR[want]);
+					}
+				}
+				check(fall, "volume: a master volume change on a held note steps down and "
+							"rests at 5843 / 5889, one above the target");
+				XM_Quit(id);
+			}
+
+			/* mono: both sides play the mean of the two */
+			XM_SetMono();
+			id = XM_Init(vab, 0, -1, 0, XM_NoLoop, -1, XM_Music, 0);
+			check(id >= 0, "volume: mono XM_Init");
+			if (id >= 0)
+			{
+				XM_SetMasterVol(id, 95);
+				g_xmSongSlot[id]->tickAccumHz = 0;
+				XM_Update();
+				volOf(0, &l, &r);
+				check(l == (5842 + 5888) / 2 && r == l,
+					  "volume: mono plays the mean of the two sides on both");
+				XM_Quit(id);
+			}
+			XM_SetStereo();
+		}
 		XM_CloseVAB(vab);
 	}
 
