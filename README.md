@@ -21,8 +21,17 @@ In line with the overall project purpose, you can build the game executable usin
 | Windows 10 or 11, 64-bit | The game is a 64-bit executable. |
 | Git with Git LFS | Install [Git for Windows](https://git-scm.com/install/windows), then `git lfs install` once. |
 | Python 3.8 or newer | From <https://www.python.org> (or its Python install manager), on the `PATH`. It runs the build scripts, the data build's text steps and the automated playthrough tests. |
-| Visual Studio 2026 or 2022 (Community or Build Tools) | With the four components the repository's `.vsconfig` lists (below): the MSVC x64/x86 build tools, a Windows 11 SDK, *C++ CMake tools for Windows* and *C++ Clang tools for Windows*. The game is compiled with that `clang-cl` (Clang 20 or newer), and the build scripts take CMake and Ninja from it (or from the `PATH`, when both are there). A Visual Studio 2022 must be 17.9 or newer, for CMake 3.28. |
-| LLVM (optional) | The [LLVM release](https://releases.llvm.org) at `C:\Program Files\LLVM`, Clang 20 or newer. When it is installed the build uses its `clang-cl` instead of Visual Studio's, as CI does. |
+| Visual Studio 2026 or 2022 (Community or Build Tools) | With the four components the repository's `.vsconfig` lists (below): the MSVC x64/x86 build tools, a Windows 11 SDK, *C++ CMake tools for Windows* and *C++ Clang tools for Windows*. The game is compiled with that `clang-cl`, and the build scripts take CMake and Ninja from it (or from the `PATH`, when both are there). A Visual Studio 2022 must be 17.9 or newer, for CMake 3.28. |
+| LLVM (optional) | The [LLVM release](https://releases.llvm.org) at `C:\Program Files\LLVM`. When it is installed and new enough (below), the build uses its `clang-cl` instead of Visual Studio's. |
+
+How new `clang-cl` must be is the MSVC toolset's to say: its standard library
+refuses a Clang older than the one it was tested with (toolset 14.51 asks for
+Clang 20, 14.52 for Clang 22), and the build never takes one older than
+Clang 20. Visual Studio's own *C++ Clang tools* come with its toolset and are
+the ones that fit it (Visual Studio 2026 18.12: toolset 14.52, Clang 22.1.3).
+An LLVM release that has fallen behind an updated Visual
+Studio is passed over for Visual Studio's, with a line in the configure
+output saying so; `winget upgrade --id LLVM.LLVM` brings it back.
 
 From a terminal, winget (part of Windows 11) installs Git and Python; open a
 new terminal afterwards so the `PATH` is updated:
@@ -48,9 +57,33 @@ section 2's clone:
   `Microsoft.VisualStudio.2022.Community` the 2022 edition. A downloaded
   installer takes the file the same way: `vs_community.exe` or
   `vs_BuildTools.exe --config <clone>\.vsconfig`. (winget cannot change a
-  Visual Studio that is already installed: use the Installer for that.)
+  Visual Studio that is already installed: use the Installer for that, or
+  `port\setup.cmd --fix` below.)
 
 The optional LLVM is `winget install --id LLVM.LLVM`.
+
+**Check the machine.** After the clone, from the repository root:
+
+```bat
+port\setup.cmd
+```
+
+checks everything the build looks for, the way the build looks for it:
+Python, Git and Git LFS, that every LFS file the build reads is pulled, CMake
+3.28+ and Ninja, a `clang-cl` new enough for the MSVC toolset, that toolset, a Windows SDK and the
+Vulkan loader. Each line says `ok`, or what is missing and how to fix it; a
+`warn` line (no Vulkan loader, the documentation's images not pulled) does
+not stop a build. `port\setup.cmd --fix`
+also runs `git lfs pull` and adds Visual Studio's missing components from
+`.vsconfig` (the Installer asks for admin rights). It does not install
+Visual Studio itself: with none installed, it prints the winget command above.
+
+The build scripts run the same check, and fix nothing, before the first
+build of a tree: `port\build-pc.cmd` for what a PC build uses, and
+`port\build-data.cmd` and `port\build-psx.cmd` for what theirs do (no
+compiler). With something missing they list all of it and build nothing;
+later builds of that tree skip the check. `SBSP_SETUP_CHECK=OFF` in the
+environment builds without it, and CI does not run it.
 
 Everything else the game needs (SDL3, the Vulkan headers) is fetched by CMake.
 Just a note, your GPU must support Vulkan. Most modern systems do.
