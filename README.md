@@ -60,9 +60,11 @@ port\setup.cmd
 ```
 
 checks everything the build looks for, the way the build looks for it:
-Python, Git and Git LFS, that every LFS file is pulled, CMake 3.28+ and Ninja,
-`clang-cl` 20+, the MSVC toolset, a Windows SDK and the Vulkan loader. Each
-line says `ok`, or what is missing and how to fix it. `port\setup.cmd --fix`
+Python, Git and Git LFS, that every LFS file the build reads is pulled, CMake
+3.28+ and Ninja, `clang-cl` 20+, the MSVC toolset, a Windows SDK and the
+Vulkan loader. Each line says `ok`, or what is missing and how to fix it; a
+`warn` line (no Vulkan loader, the documentation's images not pulled) does
+not stop a build. `port\setup.cmd --fix`
 also runs `git lfs pull` and adds Visual Studio's missing components from
 `.vsconfig` (the Installer asks for admin rights). It does not install
 Visual Studio itself: with none installed, it prints the winget command above.

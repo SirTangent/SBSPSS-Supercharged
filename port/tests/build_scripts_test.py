@@ -376,6 +376,115 @@ for label, ok in (("a missing CMake is the Visual Studio Installer's to fix",
     failed += not ok
     print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
 
+# PR #112 review: each check asks what the build asks.  The folders
+# check_setup.py names are the toolchain file's own literals...
+with open(check_setup.TOOLCHAIN) as f:
+    toolchain = f.read()
+for path in [check_setup.LLVM_RELEASE, check_setup.SDK_DEFAULT] + check_setup.VS_FIXED_ROOTS:
+    ok = path.replace("\\", "/") in toolchain
+    failed += not ok
+    print("%s  setup: clangcl-toolchain.cmake names %s too" % ("pass" if ok else "FAIL", path))
+
+
+def _with_env(values, call):
+    """call() with os.environ changed by `values` (None removes a name)."""
+    saved = {k: os.environ.get(k) for k in values}
+    try:
+        for k, v in values.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+        return call()
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
+def _touch(*parts):
+    path = os.path.join(*parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb"):
+        pass
+    return path
+
+
+# ... SBSP_CMAKE naming a real cmake.exe that is too old leaves Visual
+# Studio's CMake as what is missing ...
+r_old = _with_env({"SBSP_CMAKE": os.path.abspath(__file__)},
+                  lambda: check_setup.check_found("CMake", _no_tool, "SBSP_CMAKE"))
+ok = r_old.status == check_setup.MISSING and r_old.fixer == "vs"
+failed += not ok
+print("%s  setup: SBSP_CMAKE naming a file that is there leaves the fix to the Installer" % ("pass" if ok else "FAIL"))
+
+with tempfile.TemporaryDirectory() as tmp:
+    # ... the documentation's LFS images are not the build's ...
+    pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n"
+    for rel, content in (("docs/assets/logo.png", pointer), ("port/tools/x64/MkData.exe", b"MZ real"),
+                         ("data/CDData/Track1.Ixa", pointer)):
+        with open(_touch(tmp, "lfs", rel), "wb") as f:
+            f.write(content)
+    got = check_setup.lfs_not_pulled(["docs/assets/logo.png", "port/tools/x64/MkData.exe", "data/CDData/Track1.Ixa"],
+                                     os.path.join(tmp, "lfs"))
+    ok = got == (["data/CDData/Track1.Ixa"], ["docs/assets/logo.png"])
+    failed += not ok
+    print("%s  setup: an unpulled docs/ image is told from an unpulled build input" % ("pass" if ok else "FAIL"))
+
+    # ... clang-cl comes from the hinted folders, then the PATH, as find_program's ...
+    on_path = _touch(tmp, "scoop", "clang-cl.exe")
+    hinted = _touch(tmp, "vs", "Community", "VC", "Tools", "Llvm", "bin", "clang-cl.exe")
+    saved_roots, saved_llvm = check_setup.VS_FIXED_ROOTS, check_setup.LLVM_RELEASE
+    try:
+        check_setup.LLVM_RELEASE = os.path.join(tmp, "no-llvm")
+        check_setup.VS_FIXED_ROOTS = [os.path.join(tmp, "none", "*")]
+        path_only = _with_env({"PATH": os.path.dirname(on_path)}, lambda: check_setup.find_clang([]))
+        nowhere = _with_env({"PATH": os.path.join(tmp, "empty")}, lambda: check_setup.find_clang([]))
+        # without vswhere, a fixed root's VC\Tools\Llvm\bin (no x64\) counts
+        check_setup.VS_FIXED_ROOTS = [os.path.join(tmp, "vs", "*")]
+        hint_first = _with_env({"PATH": os.path.dirname(on_path)}, lambda: check_setup.find_clang([]))
+    finally:
+        check_setup.VS_FIXED_ROOTS, check_setup.LLVM_RELEASE = saved_roots, saved_llvm
+    for label, ok in (("a clang-cl only on the PATH is found", path_only and os.path.samefile(path_only, on_path)),
+                      ("no clang-cl anywhere is None", nowhere is None),
+                      ("a Visual Studio folder's comes before the PATH's", hint_first == hinted)):
+        failed += not ok
+        print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
+
+    # ... and the Windows SDK is the newest Lib\10.* folder, which must be
+    # the complete one
+    sdk = os.path.join(tmp, "Windows Kits", "10")
+    sdk_env = {"WindowsSdkDir": sdk + "\\", "WindowsSDKVersion": None}
+    os.makedirs(os.path.join(sdk, "Lib"))
+    r_none = _with_env(sdk_env, check_setup.check_sdk)
+    for lib in ("ucrt", "um"):
+        os.makedirs(os.path.join(sdk, "Lib", "10.0.9999.0", lib, "x64"))
+    os.makedirs(os.path.join(sdk, "Lib", "10.0.26100.0", "km", "x64"))
+    r_partial = _with_env(sdk_env, check_setup.check_sdk)
+    r_named = _with_env(dict(sdk_env, WindowsSDKVersion="10.0.9999.0\\"), check_setup.check_sdk)
+    for lib in ("ucrt", "um"):
+        os.makedirs(os.path.join(sdk, "Lib", "10.0.26100.0", lib, "x64"))
+    r_whole = _with_env(sdk_env, check_setup.check_sdk)
+    for label, ok in (("no SDK is the Installer's to fix", r_none.status == check_setup.MISSING and r_none.fixer == "vs"),
+                      ("the newest SDK folder without ucrt and um is MISSING, whatever an older one beside it has",
+                       r_partial.status == check_setup.MISSING and "10.0.26100.0" in r_partial.detail
+                       and r_partial.fixer == ""),
+                      ("WindowsSDKVersion names the SDK, as in a vcvars prompt",
+                       r_named.status == check_setup.OK and r_named.detail == "10.0.9999.0"),
+                      ("the newest SDK is 10.0.26100.0, not 10.0.9999.0",
+                       r_whole.status == check_setup.OK and r_whole.detail == "10.0.26100.0")):
+        failed += not ok
+        print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
+
+for label, ok in (("the Installer's exit 0 is success", check_setup.installer_outcome(0) == (True, "")),
+                  ("exit 3010 is success, with a restart to do", check_setup.installer_outcome(3010)[0]
+                   and "restart" in check_setup.installer_outcome(3010)[1]),
+                  ("exit 1602 is a cancel", not check_setup.installer_outcome(1602)[0]),
+                  ("any other exit is a failure that names it", not check_setup.installer_outcome(1)[0]
+                   and "exit 1" in check_setup.installer_outcome(1)[1])):
+    failed += not ok
+    print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
+
 r = subprocess.run([sys.executable, os.path.join(HERE, "..", "cmake", "gen_game_sources.py"), "--check"])
 failed += r.returncode != 0
 print("%s  game_sources.cmake matches makefile.gaz" % ("pass" if r.returncode == 0 else "FAIL"))
