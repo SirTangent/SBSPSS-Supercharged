@@ -3513,12 +3513,16 @@ the rebuild was proved, and that proof is done (x64 data tools, above).
   `--vintage-tools` (now a usage error like any other unknown option), and
   `buildenv.data_tools`, which passed the option on when build-pc and
   build-psx ran the data step;
+- the setup check's `vintage` case (PR #112: `check_lfs_files(vintage=)`,
+  `setup_lfs`'s "vintage" answer), which left the x64 converters out of the
+  LFS files a `--vintage-tools` build needs.  Every data build needs them
+  now;
 - `port/tools/lznp.exe` in build.yml's LFS pull and in `port/data`'s
   pointer hint.
 
 A data tree last configured with `SBSP_DATA_TOOLS=vintage` keeps the
 variable in its cache, unread.  Its converter paths change, so its next
-build reruns every step with the x64 tools.
+build reruns every step that runs a converter, with the x64 tools.
 
 **What stays:**
 - `tools/Data/bin/MkLevel.ini`, which the x64 MkLevel reads through
@@ -3556,11 +3560,11 @@ source stays in `Utils/MkColTab`.
 **Trade-off, accepted.**  Nothing now checks an edit to a converter in
 `Utils/` against the 1999 behaviour.  `datatools_exe_matches_source`
 compares the committed x64 exes only with their own source.  An A/B is one
-checkout away.  **a48261e7d is the last commit with the 1999 exes and
-`--vintage-tools`**, and on 2026-11-29 this ran there, in a worktree of its
-own:
+checkout away.  **c0c9a60e7 (PR #111's merge) is the last commit with the
+1999 exes and `--vintage-tools`**, and on 2026-11-29 this ran there, in a
+worktree of its own (and at a48261e7d, the commit before #111):
 
-    git worktree add --detach ..\vintage a48261e7d
+    git worktree add --detach ..\vintage c0c9a60e7
     cd ..\vintage
     git lfs pull --include "port/tools/lznp.exe"
     port\build-data.cmd usa --vintage-tools
@@ -3568,11 +3572,15 @@ own:
 Its USA data against this tree's x64 build: 317 of 387 files identical.
 The 70 that differ are all the same size:
 - the 40 `.SBK` files, 2 to 78 bytes each (548 in all);
-- 27 `.Lvl` files, 12 to 1,225 bytes each (16,628 in all);
-- the three `BIGLUMP.BIN` copies, 17,177 bytes each: the bytes of the files
+- 27 `.Lvl` files, 12 to 1,225 bytes each (16,627 in all);
+- the three `BIGLUMP.BIN` copies, 17,176 bytes each: the bytes of the files
   it packs, plus byte 2052.
 
-This run only counted the bytes; it did not map them to fields again.  The
+The counts move by a byte or so from run to run (the a48261e7d run had
+16,628 and 17,177): between those two runs of the 1999 tools, 6 `.SBK`s,
+all 27 `.Lvl`s and the lumps differ.
+
+These runs only counted the bytes; they did not map them to fields again.  The
 files are the ones #48's proof covers (x64 data tools, above): every bank's
 `.SBK` and all 27 levels' `.Lvl`, which that proof checked by struct field
 and found to differ only in the fields the 1999 MkLevel/MkActor left unset
@@ -3581,7 +3589,8 @@ game reads.  The smaller figure in that section, 1-2 bytes in 32 files, is
 a different measure: what varies between two runs of the 1999 tools.
 
 Checked against a build of a48261e7d made just before this change, in the
-same worktree:
+same worktree, and again after merging SBSP-Win11 at c0c9a60e7 (#111, which
+changes no data):
 - `port\build-data.cmd usa` and `eur`, from clean (no `port/build/data-*`,
   no `out/<T>`): 387 of 387 files identical in each territory, and the
   shared `data/Scripts/defs` too;

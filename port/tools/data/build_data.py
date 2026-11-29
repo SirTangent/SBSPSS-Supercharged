@@ -72,7 +72,8 @@ def check_tools():
         exe = os.path.join(ROOT, "port", "tools", "x64", t + ".exe")
         if not os.path.isfile(exe) or os.path.getsize(exe) < 4096:
             sys.exit("ERROR: port/tools/x64/%s.exe is missing or an unmaterialised Git LFS pointer.\n"
-                     "       Run: git lfs pull --include \"port/tools/x64/*.exe\"" % t)
+                     "       Run: git lfs pull --include \"port/tools/x64/*.exe\"\n"
+                     "       port\\setup.cmd checks every prerequisite; --fix pulls the LFS files." % t)
 
 
 def main(argv):
@@ -80,6 +81,9 @@ def main(argv):
     territory = parse(argv)
     preset = "data-" + territory.lower()
     print("Data build: TERRITORY=%s -> out/%s" % (territory, territory))
+    # before this tree's first configure: all a data build needs, at once
+    # (port\setup.cmd's checks, nothing fixed)
+    buildenv.setup_check("data", [buildenv.data_tree(territory)])
     check_tools()
     print("Converters: port/tools/x64 (%s)" % ", ".join(TOOLS))
 
@@ -114,6 +118,8 @@ def main(argv):
     for cmd in (configure, [cmake, "--build", "--preset", preset]):
         r = subprocess.run(cmd, cwd=src, env=env)
         if r.returncode != 0:
+            if cmd is configure:
+                buildenv.setup_diagnose("data")
             return r.returncode
     held.close()
     print("Data build complete: out/%s (PC data: out/%s/cd)" % (territory, territory))

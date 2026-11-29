@@ -142,8 +142,11 @@ jobs:
       TERRITORY: EUR
     steps: *data-steps
 
-  # The PC port, clang-cl (issue #39 made it the only toolchain): LLVM under
-  # C:\Program Files, Visual Studio's MSVC build tools + Windows SDK (VS 2026
+  # The PC port, clang-cl (issue #39 made it the only toolchain): the first
+  # clang-cl new enough for the runner's MSVC toolset - LLVM under
+  # C:\Program Files, else Visual Studio's own (PR #112: the image's LLVM
+  # 20.1.8 fell behind its MSVC 14.52, whose standard library asks for
+  # Clang 22) -, Visual Studio's MSVC build tools + Windows SDK (VS 2026
   # under C:\Program Files\Microsoft Visual Studio\18 on windows-latest since
   # 2026-09), the runner's CMake, Ninja and Python, and the SDL3 VC /
   # Vulkan-Headers packages port/cmake/deps_vc.cmake fetches - no MSYS2.
@@ -193,6 +196,9 @@ jobs:
           name: sbsp-data-${{ env.TERRITORY }}-${{ env.VERSION }}
           path: out/
 
+      # the LLVM release's version; the configure output's "clang-cl:" line
+      # names the compiler the build took, which is Visual Studio's when
+      # this one is too old for the MSVC toolset
       - name: Toolchain versions
         run: |
           & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
