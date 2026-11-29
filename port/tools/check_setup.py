@@ -6,6 +6,7 @@ port\\setup.cmd runs this.
     setup --fix       also run `git lfs pull`, and add Visual Studio's missing
                       components from the repository's .vsconfig to the
                       newest install (the Installer asks for admin rights)
+    setup --help      this
 
 Each check asks what the build itself asks, the same way:
 
@@ -30,6 +31,7 @@ before the first configure of a tree (buildenv.setup_check): checks(scope)
 with the part their build uses, and never a fix.
 """
 import glob
+import json
 import os
 import re
 import shutil
@@ -48,6 +50,8 @@ LFS_DOCS = "docs/"
 # and these are the key caps' masters, which only stretch_keycaps.py reads:
 # setup wants them, a build does not
 LFS_MASTERS = "port/art/"
+# the rebuilt converters, which a --vintage-tools data build does not run
+LFS_X64 = "port/tools/x64/"
 # What a build script checks before the first configure of a tree
 # (buildenv.setup_check): "pc" is everything a PC build uses, "data" and
 # "psx" only what theirs do - no compiler, no SDK.  "all" is setup itself.
@@ -132,13 +136,40 @@ def lfs_not_pulled(files, root=ROOT):
             [f for f in pointers if f.startswith(LFS_DOCS)])
 
 
-def vs_roots():
-    """Every Visual Studio install, newest first (vswhere)."""
+def vs_installs():
+    """Everything vswhere lists, newest first, as its JSON objects: every
+    product of the Visual Studio Installer (SQL Server Management Studio is
+    one) and installs that never finished, as the toolchain's search has them."""
     vswhere = os.path.join(VS_INSTALLER, "vswhere.exe")
     if not os.path.isfile(vswhere):
         return []
-    _, out = run([vswhere, "-all", "-products", "*", "-sort", "-utf8", "-property", "installationPath"])
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    _, out = run([vswhere, "-all", "-products", "*", "-sort", "-utf8", "-format", "json"])
+    try:
+        installs = json.loads(out)
+    except ValueError:
+        return []
+    return [i for i in installs if isinstance(i, dict) and i.get("installationPath")]
+
+
+def vs_roots():
+    """Every Visual Studio install's folder, newest first (vswhere)."""
+    return [i["installationPath"] for i in vs_installs()]
+
+
+# the products a .vsconfig of C++ components can be applied to
+VS_PRODUCTS = tuple("Microsoft.VisualStudio.Product." + p
+                    for p in ("Community", "Professional", "Enterprise", "BuildTools"))
+
+
+def vs_fix_target(installs):
+    """The install setup --fix modifies, or None: the newest complete
+    Visual Studio or Build Tools, one that has C++ already before one that
+    does not.  Not simply the newest thing vswhere lists, which can be
+    another product or a half-finished install (PR #112 review)."""
+    usable = [i["installationPath"] for i in installs
+              if i.get("productId") in VS_PRODUCTS and i.get("isComplete", True)]
+    with_vc = [root for root in usable if os.path.isdir(os.path.join(root, "VC"))]
+    return (with_vc or usable or [None])[0]
 
 
 # --- the checks ---------------------------------------------------------------
@@ -164,10 +195,16 @@ def check_git():
     return Result("Git", OK, "Git %s, Git LFS %s" % (git, lfs.group(1) if lfs else "?"))
 
 
-def check_lfs_files(for_build=False):
+def some(files):
+    """The first three of a list of files, and how many more."""
+    return ", ".join(files[:3]) + (" and %d more" % (len(files) - 3) if len(files) > 3 else "")
+
+
+def check_lfs_files(for_build=False, vintage=False):
     """`for_build`: a build script's question, not setup's.  A build does
     not run git, so a tree git cannot list is not its error, and it reads
-    neither the documentation's images nor the key caps' masters."""
+    neither the documentation's images nor the key caps' masters - nor,
+    with `vintage` (--vintage-tools), the x64 converters."""
     rc, out = run(["git", "lfs", "ls-files", "-n"], cwd=ROOT)
     if rc != 0:
         if for_build:
@@ -176,12 +213,20 @@ def check_lfs_files(for_build=False):
                       "clone the repository, then run git lfs pull in it")
     files = [line.strip() for line in out.splitlines() if line.strip()]
     if for_build:
-        files = [f for f in files if not f.startswith((LFS_DOCS, LFS_MASTERS))]
+        files = [f for f in files if not f.startswith((LFS_DOCS, LFS_MASTERS) + ((LFS_X64,) if vintage else ()))]
     build = [f for f in files if not f.startswith(LFS_DOCS)]
-    missing, docs = lfs_not_pulled(files, ROOT)
+    # A file that is not there at all (deleted, or left out of a sparse
+    # checkout) is not a pointer, and git lfs pull does not bring it back
+    absent = [f for f in build if not os.path.lexists(os.path.join(ROOT, f))]
+    missing, docs = lfs_not_pulled([f for f in files if f not in absent], ROOT)
+    if absent:
+        return Result("Git LFS files", MISSING, "%d of %d not in the working tree: %s%s"
+                      % (len(absent), len(build), some(absent),
+                         "; %d more not pulled" % len(missing) if missing else ""),
+                      "git restore -- <file> for a deleted one (a sparse checkout must include them)%s"
+                      % ("; then git lfs pull" if missing else ""), "lfs" if missing else "")
     if missing:
-        shown = ", ".join(missing[:3]) + (" and %d more" % (len(missing) - 3) if len(missing) > 3 else "")
-        return Result("Git LFS files", MISSING, "%d of %d not pulled: %s" % (len(missing), len(build), shown),
+        return Result("Git LFS files", MISSING, "%d of %d not pulled: %s" % (len(missing), len(build), some(missing)),
                       "git lfs pull (setup --fix runs it)", "lfs")
     if docs:
         # a clone that pulled only what the build's own errors name
@@ -203,7 +248,12 @@ def check_found(name, finder, env_var):
     try:
         exe = finder()
     except SystemExit as e:     # buildenv's finders exit with what to do
-        detail = str(e).splitlines()[0]
+        # Its first sentence, and each exe it found and passed over ("skipped
+        # <exe> (<where>): version 3.20"), which is what tells a CMake that
+        # is too old from one that is not there
+        lines = str(e).splitlines()
+        detail = "; ".join([lines[0].split(".  ")[0].rstrip(".")] +
+                           [line.strip() for line in lines[1:] if line.strip().startswith("skipped ")])
         named = os.environ.get(env_var)
         # The variable names a file that is not there: Visual Studio won't
         # help.  One naming a real but too old CMake is skipped like any
@@ -262,9 +312,10 @@ def check_clang(roots):
     return Result("clang-cl", OK, "%s (%s)" % (full, os.path.dirname(exe)))
 
 
-def check_msvc(roots):
+def check_msvc(roots, archs=("x64",)):
     """The toolset the toolchain takes: a vcvars prompt's, else the newest
-    in any Visual Studio install - and its x64 libraries."""
+    in any Visual Studio install - and its libraries for each of `archs`
+    (x64; x86 too for the x86-* presets), the toolchain's lib/${SBSP_ARCH}."""
     newest = env_dir("VCToolsInstallDir")
     if not newest:
         dirs = []
@@ -274,16 +325,18 @@ def check_msvc(roots):
             return Result("MSVC toolset", MISSING, "no VC/Tools/MSVC/<version> in any Visual Studio install",
                           VS_FIX, "vs")
         newest = max(dirs, key=lambda d: version_key(os.path.basename(d)))
-    if not os.path.isdir(os.path.join(newest, "lib", "x64")):
-        return Result("MSVC toolset", MISSING, "%s has no lib\\x64" % newest, VS_FIX, "vs")
+    lacking = ["lib\\" + a for a in archs if not os.path.isdir(os.path.join(newest, "lib", a))]
+    if lacking:
+        return Result("MSVC toolset", MISSING, "%s has no %s" % (newest, " or ".join(lacking)), VS_FIX, "vs")
     return Result("MSVC toolset", OK, "%s (%s)" % (os.path.basename(newest), os.path.dirname(newest)))
 
 
-def check_sdk():
+def check_sdk(archs=("x64",)):
     """The SDK the toolchain takes: a vcvars prompt's (WindowsSdkDir,
     WindowsSDKVersion), else the newest Lib/10.* under the default root -
-    whatever that folder holds, so it is the one that must have the x64
-    libraries (an older complete SDK beside it is not used)."""
+    whatever that folder holds, so it is the one that must have the
+    libraries for each of `archs` (an older complete SDK beside it is not
+    used)."""
     root = env_dir("WindowsSdkDir") or SDK_DEFAULT
     version = env_dir("WindowsSDKVersion")
     if not version:
@@ -293,10 +346,10 @@ def check_sdk():
                           VS_FIX, "vs")
         version = max(found, key=version_key)
     lib = os.path.join(root, "Lib", version)
-    lacking = [d for d in ("ucrt", "um") if not os.path.isdir(os.path.join(lib, d, "x64"))]
+    lacking = [d + "\\" + a for a in archs for d in ("ucrt", "um") if not os.path.isdir(os.path.join(lib, d, a))]
     if lacking:
         return Result("Windows SDK", MISSING, "%s is the one the build takes, and has no %s libraries"
-                      % (lib, " or ".join(d + "\\x64" for d in lacking)),
+                      % (lib, " or ".join(lacking)),
                       "finish that SDK's install (Visual Studio Installer > Modify), or set WindowsSDKVersion "
                       "to a complete one's")
     return Result("Windows SDK", OK, version)
@@ -338,19 +391,23 @@ def installer_outcome(rc):
                                            "%%TEMP%%\\dd_*.log." % rc))
 
 
-def fix_visual_studio(roots):
-    if not roots:
-        print("\nNo Visual Studio is installed. From the repository root, in PowerShell:\n"
+def fix_visual_studio(installs):
+    """Add the .vsconfig's components to vs_fix_target(installs)."""
+    target = vs_fix_target(installs)
+    if not target:
+        print("\n%s. From the repository root, in PowerShell:\n"
               "  winget install --id Microsoft.VisualStudio.Community "
               "--override \"--config `\"$PWD\\.vsconfig`\" --passive --wait\"\n"
-              "(Microsoft.VisualStudio.BuildTools for Build Tools), then run setup again.")
+              "(Microsoft.VisualStudio.BuildTools for Build Tools), then run setup again."
+              % ("None of the installs the Visual Studio Installer lists is a complete Visual Studio or Build Tools"
+                 if installs else "No Visual Studio is installed"))
         return False
     setup = os.path.join(VS_INSTALLER, "setup.exe")
     # no --wait: only the bootstrapper (vs_community.exe...) takes it, not
     # the Installer's setup.exe
-    cmd = [setup, "modify", "--installPath", roots[0], "--config", VSCONFIG, "--passive", "--norestart"]
+    cmd = [setup, "modify", "--installPath", target, "--config", VSCONFIG, "--passive", "--norestart"]
     print("\n> Visual Studio Installer: adding the .vsconfig's missing components to %s\n"
-          "  (close Visual Studio first; approve the admin prompt; this can take a while)" % roots[0], flush=True)
+          "  (close Visual Studio first; approve the admin prompt; this can take a while)" % target, flush=True)
     try:
         rc = subprocess.run(cmd).returncode
     except OSError as e:
@@ -362,10 +419,12 @@ def fix_visual_studio(roots):
     return ok
 
 
-def checks(scope="all", lfs=True):
-    """(the results, the Visual Studio installs).  `scope` is one of SCOPES;
-    `lfs` False leaves the LFS files out, for a build told to leave the
-    data as it is (--no-data)."""
+def checks(scope="all", lfs=True, archs=("x64",)):
+    """(the results, vswhere's installs).  `scope` is one of SCOPES.  `lfs`
+    is which LFS files a build needs: True, "vintage" (not the x64
+    converters: its data is built with --vintage-tools) or False (none: it
+    was told to leave the data as it is).  `archs` are the architectures
+    built, for the toolset's and the SDK's libraries."""
     results = [check_python()]
     if scope == "all":
         git = check_git()
@@ -373,16 +432,17 @@ def checks(scope="all", lfs=True):
         results += [git, check_lfs_files() if git.status == OK else
                     Result("Git LFS files", WARN, "not checked: it needs Git and Git LFS (above)")]
     elif lfs:
-        results.append(check_lfs_files(for_build=True))
+        results.append(check_lfs_files(for_build=True, vintage=lfs == "vintage"))
     if sys.platform != "win32":
         results.append(Result("Platform", MISSING, "%s: the build runs on Windows only, for now" % sys.platform))
         return results, []
     buildenv = _buildenv()
-    roots = vs_roots()
+    installs = vs_installs()
+    roots = [i["installationPath"] for i in installs]
     results += [check_cmake(buildenv), check_found("Ninja", buildenv.find_ninja, "SBSP_NINJA")]
     if scope in ("all", "pc"):
-        results += [check_clang(roots), check_msvc(roots), check_sdk(), check_vulkan()]
-    return results, roots
+        results += [check_clang(roots), check_msvc(roots, archs), check_sdk(archs), check_vulkan()]
+    return results, installs
 
 
 def report(results):
@@ -397,10 +457,13 @@ def report(results):
 
 def main(argv):
     fix = "--fix" in argv
+    if [a for a in argv if a.lower() in ("--help", "-h", "/?")]:
+        print(__doc__.split("\n\n")[1])
+        return 0
     if [a for a in argv if a != "--fix"]:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 1
-    results, roots = checks()
+    results, installs = checks()
     missing = report(results)
     fixers = {r.fixer for r in missing}
     if fix and fixers - {""}:
@@ -408,9 +471,9 @@ def main(argv):
         if "lfs" in fixers:
             fix_lfs()
         if "vs" in fixers:
-            installer_ok = fix_visual_studio(roots)
+            installer_ok = fix_visual_studio(installs)
         print()
-        results, roots = checks()
+        results, installs = checks()
         missing = report(results)
         if installer_ok and any(r.fixer == "vs" for r in missing):
             # The Installer said it was done.  Whether its setup.exe always

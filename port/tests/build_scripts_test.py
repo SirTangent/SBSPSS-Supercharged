@@ -13,6 +13,8 @@ checks must read versions, LFS pointers and missing tools right.
 
     build_scripts_test.py
 """
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -531,41 +533,149 @@ with tempfile.TemporaryDirectory() as tmp:
         failed += not ok
         print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
 
-    # when it runs: a tree's first configure, unless switched off or in CI
+    # when it runs: a tree's first configure, unless switched off or in CI.
+    # buildenv._setup_missing is stood in for throughout: this must not
+    # depend on what the machine running the test has (PR #112 review - a CI
+    # job's checkout has LFS pointers, and the real check would exit).
     fresh, configured = os.path.join(tmp, "fresh"), os.path.join(tmp, "configured")
+    failed_once = os.path.join(tmp, "failed-once")
     _touch(configured, "CMakeCache.txt")
+    _touch(configured, "build.ninja")
+    _touch(failed_once, "CMakeCache.txt")
     asked = []
     saved_missing = buildenv._setup_missing
 
-    def _run_check(trees, missing=0, **env):
+    def _run_check(trees, missing=0, stale=False, **env):
         """What setup_check did: "" (did not look), "ok", or "exit <n>"."""
         del asked[:]
-        buildenv._setup_missing = lambda scope, lfs, why: asked.append(scope) or missing
+        buildenv._setup_missing = lambda scope, lfs, archs, why: asked.append(scope) or missing
 
         def call():
             try:
-                buildenv.setup_check("pc", trees)
+                buildenv.setup_check("pc", trees, stale=stale)
             except SystemExit as e:
                 return "exit %s" % e.code
             return "ok" if asked else ""
         return _with_env(dict(NO_CI, **env), call)
 
     try:
+        buildenv._setup_missing = lambda scope, lfs, archs, why: 0
         done = _with_env(NO_CI, lambda: (buildenv.setup_check("data", [fresh]),
                                          os.environ.get(buildenv.SETUP_CHECK_ENV))[1])
         for label, ok in (
                 ("a tree's first configure is checked", _run_check([fresh]) == "ok"),
                 ("a configured tree is not", _run_check([configured]) == ""),
                 ("one fresh tree among configured ones is", _run_check([configured, fresh]) == "ok"),
+                ("a tree whose only configure failed (a cache, no build.ninja) is", _run_check([failed_once]) == "ok"),
+                ("a tree about to be configured --fresh for another toolchain is",
+                 _run_check([configured], stale=True) == "ok"),
                 ("something missing stops the build", _run_check([fresh], missing=2) == "exit 1"),
                 ("SBSP_SETUP_CHECK=OFF builds without it", _run_check([fresh], missing=2, SBSP_SETUP_CHECK="off") == ""),
                 ("CI does not run it", _run_check([fresh], missing=2, CI="true") == ""),
+                ("CI=false and CI=0 are not CI", _run_check([fresh], CI="false") == "ok"
+                 and _run_check([fresh], CI="0") == "ok"),
                 ("a script run by one that checked does not check again",
                  done == "DONE" and _run_check([fresh], missing=2, SBSP_SETUP_CHECK="DONE") == "")):
             failed += not ok
             print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
     finally:
         buildenv._setup_missing = saved_missing
+
+    # PR #112, second review.  The LFS files a build needs: not the x64
+    # converters under --vintage-tools, and a file that is not there at all
+    # is not one git lfs pull brings back
+    listed = {"port/tools/x64/MkData.exe": pointer, "port/tools/lznp.exe": b"MZ real",
+              "Graphics/UI/+keyA.bmp": b"BM real", "data/CDData/Track1.Ixa": b"real"}
+    lfs_root = os.path.join(tmp, "lfs2")
+    for rel, content in listed.items():
+        with open(_touch(lfs_root, rel), "wb") as f:
+            f.write(content)
+    saved_run, saved_root = check_setup.run, check_setup.ROOT
+    try:
+        check_setup.ROOT = lfs_root
+        check_setup.run = lambda cmd, **kw: (0, "\n".join(listed))
+        r_x64, r_vintage = check_setup.check_lfs_files(for_build=True), check_setup.check_lfs_files(True, vintage=True)
+        os.remove(os.path.join(lfs_root, "data/CDData/Track1.Ixa"))
+        r_absent = check_setup.check_lfs_files(True, vintage=True)
+        r_both = check_setup.check_lfs_files(for_build=True)
+    finally:
+        check_setup.run, check_setup.ROOT = saved_run, saved_root
+    for label, ok in (("an unpulled x64 converter stops a build", r_x64.status == check_setup.MISSING),
+                      ("but not one whose data is built with --vintage-tools", r_vintage.status == check_setup.OK),
+                      ("a deleted LFS file is 'not in the working tree', with git restore and no git lfs pull",
+                       r_absent.status == check_setup.MISSING and "not in the working tree" in r_absent.detail
+                       and "git restore" in r_absent.fix and r_absent.fixer == ""),
+                      ("with pointers too, --fix still pulls those",
+                       r_both.fixer == "lfs" and "1 more not pulled" in r_both.detail)):
+        failed += not ok
+        print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
+
+    # the toolset's and the SDK's libraries for each architecture built
+    msvc = os.path.join(tmp, "msvc", "14.50.1")
+    os.makedirs(os.path.join(msvc, "lib", "x64"))
+    kit = os.path.join(tmp, "kit")
+    for lib in ("ucrt", "um"):
+        os.makedirs(os.path.join(kit, "Lib", "10.0.26100.0", lib, "x64"))
+    env = {"VCToolsInstallDir": msvc + "\\", "WindowsSdkDir": kit + "\\", "WindowsSDKVersion": None}
+    m64, m86 = (_with_env(env, lambda a=a: check_setup.check_msvc([], a)) for a in (("x64",), ("x64", "x86")))
+    s64, s86 = (_with_env(env, lambda a=a: check_setup.check_sdk(a)) for a in (("x64",), ("x64", "x86")))
+    for label, ok in (("an x64 build is content with x64 libraries", m64.status == s64.status == check_setup.OK),
+                      ("an x86 build wants the toolset's lib\\x86", m86.status == check_setup.MISSING
+                       and "lib\\x86" in m86.detail and "lib\\x64" not in m86.detail),
+                      ("and the SDK's ucrt\\x86 and um\\x86", s86.status == check_setup.MISSING
+                       and "ucrt\\x86" in s86.detail and "um\\x86" in s86.detail)):
+        failed += not ok
+        print("%s  setup check: %s" % ("pass" if ok else "FAIL", label))
+
+    # which install setup --fix modifies
+    def _install(name, product, complete=True, vc=False):
+        root = os.path.join(tmp, "installs", name)
+        os.makedirs(os.path.join(root, "VC") if vc else root)
+        return {"installationPath": root, "productId": "Microsoft.VisualStudio.Product." + product,
+                "isComplete": complete}
+    ssms, half = _install("ssms", "Ssms"), _install("half", "Community", complete=False, vc=True)
+    plain, cpp = _install("plain", "Enterprise"), _install("cpp", "BuildTools", vc=True)
+    for label, ok in (
+            ("--fix passes over another product and an unfinished install, for the newest Visual Studio",
+             check_setup.vs_fix_target([ssms, half, plain]) == plain["installationPath"]),
+            ("and takes one that has C++ already before a newer one that does not",
+             check_setup.vs_fix_target([ssms, plain, cpp]) == cpp["installationPath"]),
+            ("with nothing it can modify, none", check_setup.vs_fix_target([ssms, half]) is None)):
+        failed += not ok
+        print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
+
+
+def _old_cmake():
+    sys.exit("no CMake 3.28 or newer.  Add Visual Studio's \"C++ CMake tools for Windows\" component\n"
+             "(more of buildenv's message).\n  skipped C:\\old\\cmake.exe (the PATH): version 3.20")
+
+
+r_skipped = _with_env({"SBSP_CMAKE": None}, lambda: check_setup.check_found("CMake", _old_cmake, "SBSP_CMAKE"))
+saved_checks = check_setup.checks
+try:
+    check_setup.checks = lambda *a, **kw: sys.exit("--help must not run the checks")
+    usage_out, usage_err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(usage_out), contextlib.redirect_stderr(usage_err):
+        help_codes = [check_setup.main([word]) for word in ("--help", "-h", "/?")]
+        unknown_code = check_setup.main(["--nope"])
+finally:
+    check_setup.checks = saved_checks
+saved_tools = buildenv.data_tools
+try:
+    buildenv.data_tools = lambda t: "vintage" if t == "USA" else "x64"
+    lfs_kinds = (buildenv.setup_lfs([]), buildenv.setup_lfs(["USA"]), buildenv.setup_lfs(["USA", "EUR"]))
+finally:
+    buildenv.data_tools = saved_tools
+for label, ok in (("a CMake that was found but is too old is named", r_skipped.detail ==
+                   "no CMake 3.28 or newer; skipped C:\\old\\cmake.exe (the PATH): version 3.20"),
+                  ("--help, -h and /? print the usage and exit 0",
+                   help_codes == [0, 0, 0] and usage_out.getvalue().count("setup --fix") == 3),
+                  ("an unknown argument still exits 1, its usage on stderr",
+                   unknown_code == 1 and usage_err.getvalue().count("setup --fix") == 1),
+                  ("no data built: no LFS check; all vintage: without the x64 converters; else all",
+                   lfs_kinds == (False, "vintage", True))):
+    failed += not ok
+    print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
 
 r = subprocess.run([sys.executable, os.path.join(HERE, "..", "cmake", "gen_game_sources.py"), "--check"])
 failed += r.returncode != 0

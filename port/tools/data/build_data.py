@@ -84,9 +84,10 @@ def main(argv):
     preset = "data-" + territory.lower()
     print("Data build: TERRITORY=%s -> out/%s" % (territory, territory))
     # before this tree's first configure: all a data build needs, at once
-    # (port\setup.cmd's checks, nothing fixed).  The LFS check is of the x64
-    # converters' set, so --vintage-tools leaves it to CMake's own.
-    buildenv.setup_check("data", [buildenv.data_tree(territory)], lfs=not vintage)
+    # (port\setup.cmd's checks, nothing fixed).  --vintage-tools does not
+    # run the x64 converters, but reads every other LFS input all the same.
+    lfs = "vintage" if vintage else True
+    buildenv.setup_check("data", [buildenv.data_tree(territory)], lfs=lfs)
     if vintage:
         print("Converters: the 1999 Win32 exes (--vintage-tools)")
     else:
@@ -125,7 +126,7 @@ def main(argv):
         r = subprocess.run(cmd, cwd=src, env=env)
         if r.returncode != 0:
             if cmd is configure:
-                buildenv.setup_diagnose("data", lfs=not vintage)
+                buildenv.setup_diagnose("data", lfs=lfs)
             return r.returncode
     held.close()
     print("Data build complete: out/%s (PC data: out/%s/cd)" % (territory, territory))

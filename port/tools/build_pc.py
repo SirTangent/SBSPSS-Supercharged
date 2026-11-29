@@ -146,6 +146,22 @@ def dry_run(ninja_args):
 cache_value = buildenv.cache_value
 
 
+def stale(preset):
+    """Why build/<preset> must be configured --fresh, or None: its cache
+    is another toolchain's or architecture's (the MinGW trees had the
+    names debug, final, eur-debug and eur-final until issue #39)."""
+    tree = os.path.join(PORT, "build", preset)
+    if not os.path.isfile(os.path.join(tree, "CMakeCache.txt")):
+        return None
+    toolchain = cache_value(tree, "CMAKE_TOOLCHAIN_FILE") or ""
+    if not toolchain.endswith("clangcl-toolchain.cmake"):
+        return "configured with %s" % (os.path.basename(toolchain) or "no toolchain file")
+    arch = cache_value(tree, "SBSP_ARCH")
+    if arch != arch_of(preset):
+        return "configured for %s" % arch
+    return None
+
+
 class Builder:
     def __init__(self):
         self.cmake = buildenv.find_cmake()
@@ -158,19 +174,7 @@ class Builder:
         return env
 
     def stale(self, preset):
-        """Why build/<preset> must be configured --fresh, or None: its cache
-        is another toolchain's or architecture's (the MinGW trees had the
-        names debug, final, eur-debug and eur-final until issue #39)."""
-        tree = os.path.join(PORT, "build", preset)
-        if not os.path.isfile(os.path.join(tree, "CMakeCache.txt")):
-            return None
-        toolchain = cache_value(tree, "CMAKE_TOOLCHAIN_FILE") or ""
-        if not toolchain.endswith("clangcl-toolchain.cmake"):
-            return "configured with %s" % (os.path.basename(toolchain) or "no toolchain file")
-        arch = cache_value(tree, "SBSP_ARCH")
-        if arch != arch_of(preset):
-            return "configured for %s" % arch
-        return None
+        return stale(preset)
 
     def run(self, cmd, cwd=PORT, **extra):
         return subprocess.run(cmd, cwd=cwd, env=self.env(**extra)).returncode
@@ -206,7 +210,7 @@ class Builder:
         if os.environ.get("SBSP_PLAYTHROUGH"):
             configure.append("-DSBSP_PLAYTHROUGH=" + os.environ["SBSP_PLAYTHROUGH"])
         if self.run(configure):
-            buildenv.setup_diagnose("pc", lfs=False)
+            buildenv.setup_diagnose("pc", lfs=False, archs=(arch_of(preset),))
             sys.exit(1)
         if self.run([self.cmake, "--build", "--preset", preset] + list(ninja_args)):
             sys.exit(1)
@@ -328,9 +332,14 @@ def main(argv):
     # Ahead of the first configure of a tree, and of Builder's own search
     # for CMake: everything the machine lacks at once (port\setup.cmd's
     # checks, nothing fixed).  The LFS files are the data build's inputs,
-    # so they are checked when some territory's data is built here.
-    buildenv.setup_check("pc", [os.path.join(PORT, "build", p) for step, p in steps if step == "build"],
-                         lfs=any(not buildenv.data_left_alone(t, skip_data) for step, t in steps if step == "data"))
+    # so they are checked for the territories whose data is built here; the
+    # toolset's and the SDK's libraries, for each architecture built.
+    built = [p for step, p in steps if step == "build"]
+    buildenv.setup_check("pc", [os.path.join(PORT, "build", p) for p in built],
+                         lfs=buildenv.setup_lfs([t for step, t in steps
+                                                 if step == "data" and not buildenv.data_left_alone(t, skip_data)]),
+                         archs=tuple(sorted({arch_of(p) for p in built})),
+                         stale=any(stale(p) for p in built))
     b = Builder()
     for step, what in steps:
         if step == "data":

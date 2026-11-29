@@ -74,7 +74,8 @@ def main(argv):
     # before this tree's first configure: all a PS1 build needs, at once
     # (port\setup.cmd's checks, nothing fixed; no compiler - PSY-Q's is in
     # tools/psyq).  The LFS files are the data build's inputs.
-    buildenv.setup_check("psx", [os.path.join(ROOT, "port", "build", preset)], lfs=not why)
+    buildenv.setup_check("psx", [os.path.join(ROOT, "port", "build", preset)],
+                         lfs=buildenv.setup_lfs([] if why else [territory]))
     if why:
         print("Data: %s left as it is (%s)" % (territory, why))
     elif buildenv.build_data(territory):

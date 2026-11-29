@@ -114,15 +114,34 @@ def setup_check_off():
     false word, a script up the process tree has run it already ("DONE"),
     or this is CI, whose runner image is what it is."""
     value = os.environ.get(SETUP_CHECK_ENV, "").strip().upper()
-    return value in ("0", "OFF", "NO", "FALSE", "N", "DONE") or bool(os.environ.get("CI"))
+    # CI=false or CI=0, which some shells export, is not CI
+    in_ci = os.environ.get("CI", "").strip().upper() not in ENV_FALSE
+    return value in ("0", "OFF", "NO", "FALSE", "N", "DONE") or in_ci
 
 
-def _setup_missing(scope, lfs, why):
+def configured(tree):
+    """Whether a tree's last configure succeeded.  CMake writes
+    CMakeCache.txt for one that failed too; build.ninja only once it
+    generates."""
+    return all(os.path.isfile(os.path.join(tree, f)) for f in ("CMakeCache.txt", "build.ninja"))
+
+
+def setup_lfs(territories):
+    """Which LFS files a build needs, for setup_check's `lfs`: `territories`
+    are those whose data it builds first.  False for none, "vintage" when
+    every one's data tree is configured with --vintage-tools (which does
+    not run port/tools/x64), else True."""
+    if not territories:
+        return False
+    return "vintage" if all(data_tools(t) == "vintage" for t in territories) else True
+
+
+def _setup_missing(scope, lfs, archs, why):
     """Run check_setup.py's checks for `scope` and print its report when
     something is missing.  Returns the number missing.  Nothing is fixed
     from a build: that is port\\setup.cmd --fix, asked for by name."""
     import check_setup          # here: check_setup imports this module
-    results, _ = check_setup.checks(scope, lfs)
+    results, _ = check_setup.checks(scope, lfs, archs)
     missing = [r for r in results if r.status == check_setup.MISSING]
     if missing:
         print("=== setup check (%s) ===" % why, flush=True)
@@ -132,25 +151,27 @@ def _setup_missing(scope, lfs, why):
     return len(missing)
 
 
-def setup_check(scope, trees, lfs=True):
+def setup_check(scope, trees, lfs=True, archs=("x64",), stale=False):
     """Before the first configure of any of `trees`: everything the build
     needs, checked at once, where the build's own errors name one missing
-    thing at a time.  A tree that is configured already has shown the
-    machine can build it, so its later builds do not pay for this."""
-    if setup_check_off() or all(os.path.isfile(os.path.join(t, "CMakeCache.txt")) for t in trees):
+    thing at a time.  A tree whose configure has succeeded (configured)
+    has shown the machine can build it, so its later builds do not pay for
+    this; `stale` says one of them is about to be configured afresh for
+    another toolchain, which that configure never showed."""
+    if setup_check_off() or (not stale and all(configured(t) for t in trees)):
         return
-    if _setup_missing(scope, lfs, "the first build of this tree"):
+    if _setup_missing(scope, lfs, archs, "the first build of this tree"):
         sys.exit(1)
     print("=== setup check (the first build of this tree): ok ===", flush=True)
     os.environ[SETUP_CHECK_ENV] = "DONE"       # for the scripts this one runs
 
 
-def setup_diagnose(scope, lfs=True):
+def setup_diagnose(scope, lfs=True, archs=("x64",)):
     """After a configure that failed: the whole list, if the machine is
     why.  Says nothing when the setup check passed earlier in this run, or
     finds nothing missing - the failure is then CMake's own to explain."""
     if not setup_check_off():
-        _setup_missing(scope, lfs, "the configure failed")
+        _setup_missing(scope, lfs, archs, "the configure failed")
 
 
 def ctest_for(cmake):
