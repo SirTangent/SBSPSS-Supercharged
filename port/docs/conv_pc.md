@@ -3572,8 +3572,13 @@ The 70 that differ are all the same size:
 - the three `BIGLUMP.BIN` copies, 17,177 bytes each: the bytes of the files
   it packs, plus byte 2052.
 
-These are the bytes the 1999 MkLevel/MkActor left unset and the x64 tools
-zero ("Zeroed, not uninitialised", above).  The game reads none of them.
+This run only counted the bytes; it did not map them to fields again.  The
+files are the ones #48's proof covers (x64 data tools, above): every bank's
+`.SBK` and all 27 levels' `.Lvl`, which that proof checked by struct field
+and found to differ only in the fields the 1999 MkLevel/MkActor left unset
+and the x64 tools zero ("Zeroed, not uninitialised"), none of which the
+game reads.  The smaller figure in that section, 1-2 bytes in 32 files, is
+a different measure: what varies between two runs of the 1999 tools.
 
 Checked against a build of a48261e7d made just before this change, in the
 same worktree:
