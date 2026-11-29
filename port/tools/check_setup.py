@@ -110,6 +110,41 @@ def clang_version(version_text):
     return (int(m.group(1)), m.group(0).split()[-1]) if m else None
 
 
+def stl_clang_min(toolset):
+    """The Clang an MSVC toolset's standard library asks for (yvals_core.h,
+    error STL1000: "expected Clang 22 or newer"), or None."""
+    try:
+        with open(os.path.join(toolset, "include", "yvals_core.h"), errors="replace") as f:
+            m = re.search(r"expected Clang (\d+)", f.read())
+    except OSError:
+        m = None
+    return int(m.group(1)) if m else None
+
+
+def clang_need(toolset):
+    """(the oldest Clang that will do, why), as the toolchain file decides
+    it: SBSP_CLANG_MIN, or what the toolset's standard library asks for
+    when that is newer.  (None, "") when neither can be read."""
+    floor, stl = clang_min(), stl_clang_min(toolset) if toolset else None
+    if stl and stl > (floor or 0):
+        return stl, "MSVC toolset %s's standard library asks for it" % os.path.basename(toolset)
+    return floor, "the oldest this build is known to work with" if floor else ""
+
+
+def pick_clang(found, need):
+    """(the clang-cl the toolchain takes or None, the older ones it passes
+    over on the way).  `found` is [(exe, clang_version's result)] in the
+    toolchain's order; the first that is `need` or newer is taken, and one
+    whose version cannot be read is taken as it comes."""
+    old = []
+    for exe, version in found:
+        if version and need and version[0] < need:
+            old.append((exe, version))
+        else:
+            return (exe, version), old
+    return None, old
+
+
 def version_key(name):
     """A version-numbered folder's name as numbers: 10.0.9 before 10.0.10."""
     return [int(x) for x in re.findall(r"\d+", name)]
@@ -284,47 +319,69 @@ def clang_candidates(roots):
             yield os.path.join(root, "VC", "Tools", "Llvm", "bin")
 
 
+def clang_exes(roots):
+    """Every clang-cl.exe the toolchain would consider, in its order: its
+    folders, then the PATH (an LLVM installed anywhere else)."""
+    exes = [os.path.join(d, "clang-cl.exe") for d in clang_candidates(roots)]
+    exes = [exe for exe in exes if os.path.isfile(exe)]
+    on_path = shutil.which("clang-cl")
+    if on_path and not any(os.path.samefile(on_path, exe) for exe in exes):
+        exes.append(on_path)
+    return exes
+
+
 def find_clang(roots):
-    """The clang-cl.exe the toolchain's find_program takes, or None: its
-    hinted folders, then the PATH (an LLVM installed anywhere else)."""
-    for d in clang_candidates(roots):
-        exe = os.path.join(d, "clang-cl.exe")
-        if os.path.isfile(exe):
-            return exe
-    return shutil.which("clang-cl")
+    """The first of clang_exes, or None."""
+    return (clang_exes(roots) or [None])[0]
+
+
+def msvc_toolset(roots):
+    """The toolset the toolchain takes, or None: a vcvars prompt's, else
+    the newest in any Visual Studio install."""
+    named = env_dir("VCToolsInstallDir")
+    if named:
+        return named
+    dirs = []
+    for root in roots + [r for p in VS_FIXED_ROOTS for r in glob.glob(p)]:
+        dirs += [d for d in glob.glob(os.path.join(root, "VC", "Tools", "MSVC", "*")) if os.path.isdir(d)]
+    return max(dirs, key=lambda d: version_key(os.path.basename(d))) if dirs else None
 
 
 def check_clang(roots):
-    exe = find_clang(roots)
-    if not exe:
+    """The clang-cl the toolchain takes: the first, in its order, that is
+    new enough for the MSVC toolset in use (clang_need)."""
+    exes = clang_exes(roots)
+    if not exes:
         return Result("clang-cl", MISSING, "not found in the LLVM release, any Visual Studio install or the PATH "
                       "(an LLVM that only -DLLVM_ROOT names is not seen here)",
                       VS_FIX + ", or winget install --id LLVM.LLVM", "vs")
-    _, out = run([exe, "--version"])
-    got = clang_version(out)
-    if got is None:
+    need, why = clang_need(msvc_toolset(roots))
+    picked, old = pick_clang([(exe, clang_version(run([exe, "--version"])[1])) for exe in exes], need)
+    passed = ", ".join("%s (Clang %s)" % (os.path.dirname(exe), version[1]) for exe, version in old)
+    if not picked:
+        # Visual Studio's own Clang is the one made for its toolset: when
+        # none of those found is Visual Studio's, adding it is the fix
+        from_vs = any("Microsoft Visual Studio" in exe for exe, _ in old)
+        return Result("clang-cl", MISSING, "none is new enough: Clang %d or newer is needed (%s); found %s"
+                      % (need, why, passed),
+                      "update LLVM (winget upgrade --id LLVM.LLVM)" +
+                      (", or update Visual Studio" if from_vs else ", or " + VS_FIX), "" if from_vs else "vs")
+    exe, version = picked
+    if version is None:
         return Result("clang-cl", WARN, "%s (version not recognised)" % exe)
-    need = clang_min()
-    major, full = got
-    if need and major < need:
-        return Result("clang-cl", MISSING, "%s is Clang %s; the build needs %d or newer" % (exe, full, need),
-                      "update Visual Studio (its C++ Clang tools) or LLVM (winget upgrade --id LLVM.LLVM)")
-    return Result("clang-cl", OK, "%s (%s)" % (full, os.path.dirname(exe)))
+    return Result("clang-cl", OK, "%s (%s)%s" % (version[1], os.path.dirname(exe),
+                                                 "; passed over, Clang %d or newer being needed (%s): %s"
+                                                 % (need, why, passed) if old else ""))
 
 
 def check_msvc(roots, archs=("x64",)):
-    """The toolset the toolchain takes: a vcvars prompt's, else the newest
-    in any Visual Studio install - and its libraries for each of `archs`
-    (x64; x86 too for the x86-* presets), the toolchain's lib/${SBSP_ARCH}."""
-    newest = env_dir("VCToolsInstallDir")
+    """The toolset the toolchain takes (msvc_toolset) - and its libraries
+    for each of `archs` (x64; x86 too for the x86-* presets), the
+    toolchain's lib/${SBSP_ARCH}."""
+    newest = msvc_toolset(roots)
     if not newest:
-        dirs = []
-        for root in roots + [r for p in VS_FIXED_ROOTS for r in glob.glob(p)]:
-            dirs += [d for d in glob.glob(os.path.join(root, "VC", "Tools", "MSVC", "*")) if os.path.isdir(d)]
-        if not dirs:
-            return Result("MSVC toolset", MISSING, "no VC/Tools/MSVC/<version> in any Visual Studio install",
-                          VS_FIX, "vs")
-        newest = max(dirs, key=lambda d: version_key(os.path.basename(d)))
+        return Result("MSVC toolset", MISSING, "no VC/Tools/MSVC/<version> in any Visual Studio install",
+                      VS_FIX, "vs")
     lacking = ["lib\\" + a for a in archs if not os.path.isdir(os.path.join(newest, "lib", a))]
     if lacking:
         return Result("MSVC toolset", MISSING, "%s has no %s" % (newest, " or ".join(lacking)), VS_FIX, "vs")

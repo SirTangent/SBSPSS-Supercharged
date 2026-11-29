@@ -7,7 +7,8 @@
 # (tools/Data/include/dstructs.h); the x64 game build reads them through a
 # 4-byte pointer type instead of widening them (SBSP_PC64, conv_pc.md).
 #
-# Needs: clang-cl / lld-link / llvm-rc, Clang 20 or newer - the "C++ Clang
+# Needs: clang-cl / lld-link / llvm-rc, Clang 20 or newer and as new as the
+# MSVC toolset's standard library asks for ("The compiler", below) - the "C++ Clang
 # tools for Windows" component of Visual Studio 2022/2026 (the repository's
 # .vsconfig lists it), or the official LLVM release at C:\Program Files\LLVM,
 # which wins when both are there (CI builds with it) - and Visual Studio's
@@ -43,9 +44,10 @@ endif()
 
 set(LLVM_ROOT "" CACHE PATH "LLVM install with clang-cl.exe/lld-link.exe (default: C:/Program Files/LLVM, else the VS-bundled copy)")
 
-# The oldest clang-cl known to build and pass the tests: 20.1.8, GitHub's
-# windows-latest LLVM (CI).  22.1.3 (Visual Studio 2026's) and 23.1.5 (the
-# LLVM release) pass too.
+# The oldest clang-cl known to build and pass the tests: 20.1.8, which was
+# GitHub's windows-latest LLVM (CI).  22.1.3 (Visual Studio 2026's) and
+# 23.1.5 (the LLVM release) pass too.  This is the floor: the MSVC toolset
+# in use can ask for a newer one (below, "The compiler").
 set(SBSP_CLANG_MIN 20)
 
 get_property(_sbsp_in_tc GLOBAL PROPERTY IN_TRY_COMPILE)
@@ -85,31 +87,8 @@ file(GLOB _sbsp_vs_llvm_fixed LIST_DIRECTORIES true
     "C:/Program Files/Microsoft Visual Studio/2022/*/VC/Tools/Llvm/x64/bin"
     "C:/Program Files/Microsoft Visual Studio/2022/*/VC/Tools/Llvm/bin")
 list(APPEND _sbsp_vs_llvm ${_sbsp_vs_llvm_fixed})
-find_program(SBSP_CLANG_CL clang-cl
-    HINTS "${LLVM_ROOT}/bin" "C:/Program Files/LLVM/bin" ${_sbsp_vs_llvm})
-if(NOT SBSP_CLANG_CL)
-    message(FATAL_ERROR "clang-cl.exe not found: add Visual Studio's \"C++ Clang tools for Windows\" component "
-                        "(the repository's .vsconfig lists it), install LLVM (https://releases.llvm.org), or set LLVM_ROOT. "
-                        "port\\setup.cmd checks every prerequisite.")
-endif()
-if(NOT _sbsp_in_tc)
-    execute_process(COMMAND "${SBSP_CLANG_CL}" --version OUTPUT_VARIABLE _sbsp_clang_ver ERROR_QUIET)
-    if(_sbsp_clang_ver MATCHES "clang version ([0-9]+)\\.")
-        if(CMAKE_MATCH_1 LESS SBSP_CLANG_MIN)
-            message(FATAL_ERROR "${SBSP_CLANG_CL} is Clang ${CMAKE_MATCH_1}; the build needs Clang ${SBSP_CLANG_MIN} or "
-                                "newer: update Visual Studio (its C++ Clang tools) or LLVM, or set LLVM_ROOT to a newer one")
-        endif()
-    endif()
-endif()
-get_filename_component(_sbsp_llvm_bin "${SBSP_CLANG_CL}" DIRECTORY)
-
-set(CMAKE_C_COMPILER   "${SBSP_CLANG_CL}")
-set(CMAKE_CXX_COMPILER "${SBSP_CLANG_CL}")
-set(CMAKE_C_COMPILER_TARGET   ${_sbsp_triple})
-set(CMAKE_CXX_COMPILER_TARGET ${_sbsp_triple})
-set(CMAKE_LINKER      "${_sbsp_llvm_bin}/lld-link.exe")
-set(CMAKE_RC_COMPILER "${_sbsp_llvm_bin}/llvm-rc.exe")
-set(CMAKE_MT          "${_sbsp_llvm_bin}/llvm-mt.exe")
+# (the compiler is chosen below, once the MSVC toolset is known: how new a
+# Clang is needed is the toolset's to say)
 
 # ---------------------------------------------------------------------------
 # MSVC headers/libs, named explicitly on every configure
@@ -168,6 +147,119 @@ if(NOT SBSP_VCTOOLSDIR)
     string(REGEX REPLACE "^[^=]*=" "" SBSP_VCTOOLSDIR "${_sbsp_vc_top}")
     set(_sbsp_vc_from "newest installed")
 endif()
+
+# ---------------------------------------------------------------------------
+# The compiler: the first clang-cl that is new enough for that toolset
+# ---------------------------------------------------------------------------
+# MSVC's standard library refuses a Clang older than the one it was tested
+# with (yvals_core.h, error STL1000): toolset 14.51's asks for Clang 20,
+# 14.52's for Clang 22.  So the minimum is the toolset's own, read from its
+# header, and never below SBSP_CLANG_MIN.  A fixed 20 stopped being enough
+# when GitHub's runner got MSVC 14.52 beside its LLVM 20.1.8 (PR #112): the
+# LLVM release was taken, as the first found, and every C++ file stopped on
+# STL1000 - with Visual Studio's own Clang 22 installed beside it.
+#
+# The order is what it was - LLVM_ROOT, the LLVM release, Visual Studio's,
+# the PATH - and the first that is new enough is taken.  An older one ahead
+# of it is passed over, with a line saying so; an LLVM_ROOT that is too old
+# is an error, because it was asked for by name.  port/tools/check_setup.py
+# (clang_need, pick_clang) asks the same question the same way.
+set(_sbsp_clang_need ${SBSP_CLANG_MIN})
+set(_sbsp_clang_why "the oldest this build is known to work with")
+get_filename_component(_sbsp_vc_ver "${SBSP_VCTOOLSDIR}" NAME)
+if(EXISTS "${SBSP_VCTOOLSDIR}/include/yvals_core.h")
+    file(STRINGS "${SBSP_VCTOOLSDIR}/include/yvals_core.h" _sbsp_stl REGEX "expected Clang [0-9]+")
+    if("${_sbsp_stl}" MATCHES "expected Clang ([0-9]+)")
+        if(CMAKE_MATCH_1 GREATER _sbsp_clang_need)
+            set(_sbsp_clang_need ${CMAKE_MATCH_1})
+            set(_sbsp_clang_why "MSVC toolset ${_sbsp_vc_ver}'s standard library asks for it")
+        endif()
+    endif()
+endif()
+
+set(_sbsp_clang_note "")
+if(NOT _sbsp_in_tc)
+    if(SBSP_CLANG_CL)
+        # this tree's earlier choice (or a -DSBSP_CLANG_CL): held to the
+        # toolset there is now, which may be newer than the one it was made for
+        set(_sbsp_clang_cands "${SBSP_CLANG_CL}")
+    else()
+        set(_sbsp_clang_dirs "C:/Program Files/LLVM/bin" ${_sbsp_vs_llvm})
+        if(LLVM_ROOT)
+            list(PREPEND _sbsp_clang_dirs "${LLVM_ROOT}/bin")
+        endif()
+        set(_sbsp_clang_cands "")
+        foreach(_dir IN LISTS _sbsp_clang_dirs)
+            if(EXISTS "${_dir}/clang-cl.exe")
+                list(APPEND _sbsp_clang_cands "${_dir}/clang-cl.exe")
+            endif()
+        endforeach()
+        find_program(_sbsp_clang_on_path clang-cl NO_CACHE)
+        if(_sbsp_clang_on_path)
+            list(APPEND _sbsp_clang_cands "${_sbsp_clang_on_path}")
+        endif()
+        list(REMOVE_DUPLICATES _sbsp_clang_cands)
+    endif()
+    set(_sbsp_clang_pick "")
+    set(_sbsp_clang_old "")
+    foreach(_exe IN LISTS _sbsp_clang_cands)
+        execute_process(COMMAND "${_exe}" --version OUTPUT_VARIABLE _sbsp_clang_ver ERROR_QUIET)
+        set(_sbsp_too_old OFF)
+        if(_sbsp_clang_ver MATCHES "clang version ([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+            if(CMAKE_MATCH_1 LESS _sbsp_clang_need)
+                set(_sbsp_too_old ON)
+                list(APPEND _sbsp_clang_old "${_exe} (Clang ${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3})")
+            endif()
+        endif()
+        if(NOT _sbsp_too_old)
+            set(_sbsp_clang_pick "${_exe}")
+            break()
+        endif()
+        if(LLVM_ROOT AND _exe STREQUAL "${LLVM_ROOT}/bin/clang-cl.exe")
+            message(FATAL_ERROR "LLVM_ROOT's ${_sbsp_clang_old} is too old: Clang ${_sbsp_clang_need} or newer is needed "
+                                "(${_sbsp_clang_why}). Point LLVM_ROOT at a newer LLVM, or leave it unset")
+        endif()
+    endforeach()
+    string(JOIN ", " _sbsp_clang_old_text ${_sbsp_clang_old})
+    if(NOT _sbsp_clang_pick)
+        if(SBSP_CLANG_CL)
+            message(FATAL_ERROR "${_sbsp_clang_old_text}, the compiler this tree was configured with, is too old now: "
+                                "Clang ${_sbsp_clang_need} or newer is needed (${_sbsp_clang_why}). Update it, or delete "
+                                "${CMAKE_BINARY_DIR} and configure again to take a newer one. "
+                                "port\\setup.cmd checks every prerequisite.")
+        elseif(_sbsp_clang_old)
+            message(FATAL_ERROR "No clang-cl is new enough: Clang ${_sbsp_clang_need} or newer is needed "
+                                "(${_sbsp_clang_why}). Found: ${_sbsp_clang_old_text}. Update LLVM "
+                                "(winget upgrade --id LLVM.LLVM), or add or update Visual Studio's \"C++ Clang tools "
+                                "for Windows\" component (the repository's .vsconfig lists it). "
+                                "port\\setup.cmd checks every prerequisite.")
+        endif()
+        message(FATAL_ERROR "clang-cl.exe not found: add Visual Studio's \"C++ Clang tools for Windows\" component "
+                            "(the repository's .vsconfig lists it), install LLVM (https://releases.llvm.org), or set LLVM_ROOT. "
+                            "port\\setup.cmd checks every prerequisite.")
+    endif()
+    set(SBSP_CLANG_CL "${_sbsp_clang_pick}" CACHE FILEPATH
+        "clang-cl.exe: the first found that is new enough for the MSVC toolset" FORCE)
+    if(_sbsp_clang_old)
+        set(_sbsp_clang_note "; passed over as too old: ${_sbsp_clang_old_text}")
+    endif()
+elseif(NOT SBSP_CLANG_CL)
+    # a try_compile project is handed the choice made above; this is for one that was not
+    find_program(SBSP_CLANG_CL clang-cl
+        HINTS "${LLVM_ROOT}/bin" "C:/Program Files/LLVM/bin" ${_sbsp_vs_llvm})
+endif()
+# try_compile projects re-read this file without the cache: hand them the
+# compiler chosen here, rather than have each choose (and run --version) again
+list(APPEND CMAKE_TRY_COMPILE_PLATFORM_VARIABLES SBSP_CLANG_CL)
+get_filename_component(_sbsp_llvm_bin "${SBSP_CLANG_CL}" DIRECTORY)
+
+set(CMAKE_C_COMPILER   "${SBSP_CLANG_CL}")
+set(CMAKE_CXX_COMPILER "${SBSP_CLANG_CL}")
+set(CMAKE_C_COMPILER_TARGET   ${_sbsp_triple})
+set(CMAKE_CXX_COMPILER_TARGET ${_sbsp_triple})
+set(CMAKE_LINKER      "${_sbsp_llvm_bin}/lld-link.exe")
+set(CMAKE_RC_COMPILER "${_sbsp_llvm_bin}/llvm-rc.exe")
+set(CMAKE_MT          "${_sbsp_llvm_bin}/llvm-mt.exe")
 
 set(_sbsp_sdk_from "-D")
 if(NOT SBSP_WINSDKDIR AND DEFINED ENV{WindowsSdkDir})
@@ -245,6 +337,7 @@ if(NOT _sbsp_told AND NOT _sbsp_in_tc)
     else()
         message(STATUS "clang-cl ${SBSP_ARCH}: ${_sbsp_resolved}")
     endif()
+    message(STATUS "clang-cl: ${SBSP_CLANG_CL} (Clang ${_sbsp_clang_need} or newer: ${_sbsp_clang_why})${_sbsp_clang_note}")
 endif()
 
 set(CMAKE_C_FLAGS_INIT   "${_sbsp_cl_env}")

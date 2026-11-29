@@ -677,6 +677,36 @@ for label, ok in (("a CMake that was found but is too old is named", r_skipped.d
     failed += not ok
     print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
 
+# How new a clang-cl must be is the MSVC toolset's to say (PR #112): its
+# standard library names the Clang it was tested with, and GitHub's runner
+# got toolset 14.52 (Clang 22) beside an LLVM 20.1.8, which the fixed
+# minimum of 20 let through to fail on every C++ file.
+with tempfile.TemporaryDirectory() as tmp:
+    def _toolset(name, line):
+        with open(_touch(tmp, name, "include", "yvals_core.h"), "w") as f:
+            f.write("#if __clang_major__ < 22\n%s\n#endif\n" % line)
+        return os.path.join(tmp, name)
+    new = _toolset("14.52.37025", '_EMIT_STL_ERROR(STL1000, "Unexpected compiler version, expected Clang 22 or newer.");')
+    old = _toolset("14.40.33807", '#error STL1000: Unexpected compiler version, expected Clang 17.0.0 or newer.')
+    bare = os.path.join(tmp, "14.00.0")
+    os.makedirs(bare)
+    llvm, vs = (r"C:\Program Files\LLVM\bin\clang-cl.exe", (20, "20.1.8")), (r"C:\VS\Llvm\x64\bin\clang-cl.exe", (22, "22.1.3"))
+    odd = (r"C:\odd\clang-cl.exe", None)
+    for label, ok in (
+            ("a toolset's standard library says which Clang it wants", check_setup.stl_clang_min(new) == 22),
+            ("in the older wording too", check_setup.stl_clang_min(old) == 17),
+            ("a toolset without that header says nothing", check_setup.stl_clang_min(bare) is None),
+            ("toolset 14.52 needs Clang 22", check_setup.clang_need(new)[0] == 22 and "14.52.37025" in check_setup.clang_need(new)[1]),
+            ("a toolset that asks for less still needs the build's own 20", check_setup.clang_need(old)[0] == 20),
+            ("and so does no toolset", check_setup.clang_need(None)[0] == 20 and check_setup.clang_need(bare)[0] == 20),
+            ("the LLVM release comes first when it is new enough", check_setup.pick_clang([llvm, vs], 20) == (llvm, [])),
+            ("too old for the toolset, it is passed over for Visual Studio's",
+             check_setup.pick_clang([llvm, vs], 22) == (vs, [llvm])),
+            ("with none new enough, none is taken", check_setup.pick_clang([llvm, vs], 23) == (None, [llvm, vs])),
+            ("one whose version cannot be read is taken as it comes", check_setup.pick_clang([odd, vs], 22) == (odd, []))):
+        failed += not ok
+        print("%s  setup: %s" % ("pass" if ok else "FAIL", label))
+
 r = subprocess.run([sys.executable, os.path.join(HERE, "..", "cmake", "gen_game_sources.py"), "--check"])
 failed += r.returncode != 0
 print("%s  game_sources.cmake matches makefile.gaz" % ("pass" if r.returncode == 0 else "FAIL"))
