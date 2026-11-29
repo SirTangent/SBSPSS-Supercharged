@@ -2888,7 +2888,7 @@ All eight converters of the data build are rebuilt from their sources in
   gone with #98's last step, below; `port/data`'s `--vintage-tools` was the
   switch after it, until #105).  MkLevel reads `MkLevel.ini` from beside its
   exe, so it gained `-c:<dir>`: the x64 one reads the same
-  `tools/data/bin/MkLevel.ini` as the 1999 one.
+  `tools/data/bin/MkLevel.ini` as the 1999 one did.
 - **parkgrab**: the sprite banks (`Sprites.Spr` + `Sprites.h`, shop,
   party).  Clang-cl only, like MkActor and MkLevel, and found on the PATH
   like the first four.
@@ -3034,7 +3034,7 @@ All eight converters of the data build are rebuilt from their sources in
     to the next lower-case letter, and bytes from 0x80 aren't lower case.
     The eight languages and `id.dat` (`<ID> ` plus the English
     conversions) go to `<dir>\<name>.dat`, in input order.
-  - **The 1999 exe's switches:** it has a `-a<+|->` that the surviving
+  - **The 1999 exe's switches:** it had a `-a<+|->` that the surviving
     `main.cpp` lacks, which names language 1 `ame` in place of `fre`.
     `main.cpp` gained it, and its usage line now says what it does (the
     exe's copied `-s`'s text).
@@ -3045,13 +3045,17 @@ All eight converters of the data build are rebuilt from their sources in
       reader's peeks depend on that: an unterminated last line ends the
       file, so the exe drops its string. ScriptFile's peeks restore the bit.
     - `getFileString` copied each switch's text into a `char[100]`, so a
-      longer path overran it (the 1999 exe crashes on a long absolute
+      longer path overran it (the 1999 exe crashed on a long absolute
       `-h:`/`-o:`). It now takes any length.
   - **The Japanese output:** `kanjiclass.cpp` needs `fontdata/got*.h`
     (Gothic 11/13/15-dot kanji bitmaps, very likely still compiled into
-    `tools/transtext.exe`'s `.data`), also missing. `tplib/kanji_stub.cpp`
+    the 1999 `transtext.exe`'s `.data`), also missing. `tplib/kanji_stub.cpp`
     stands in, and `-e -d -j -p -s` stop with a message. The makefile uses
-    none of them, and the game has no Japanese text path.
+    none of them, and the game has no Japanese text path.  Reading the
+    bitmaps out of the exe is a follow-up with no issue filed yet.  The exe
+    left the tree with #105 (below): c0c9a60e7 is the last commit that has
+    it, and `git restore --source=c0c9a60e7 -- tools/transtext.exe` brings
+    it back.
 - **scripter's runtime.** `lexer.cpp`/`parser.cpp` are the committed
   ALex/AYACC output, linked against Parser Generator's C++ runtime: the
   `yyc*.cpp` files of `Utils/Parser Generator/SOURCE`, built as the `pg_yl`
@@ -3087,7 +3091,7 @@ All eight converters of the data build are rebuilt from their sources in
     that path.
 - **Oracle.**  On the same inputs, the x64 MkData writes a byte-identical
   BigLump.h and a BIGLUMP.BIN with one differing byte: offset 2052, the
-  SYSTEM_CACHE bank's own size, 2 → 0.  The 1999 tool writes the same
+  SYSTEM_CACHE bank's own size, 2 → 0.  The 1999 tool wrote the same
   bytes run after run.  Tga2Gfx is byte-identical on all 46 TGAs in the
   repo.  scripter writes identical `.dat` files for every script in the
   repo, and identical messages and exit codes for the 7 that don't compile
@@ -3121,11 +3125,11 @@ All eight converters of the data build are rebuilt from their sources in
     that can't be opened.
 - **Full data builds**, compared with `PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0`
   (otherwise `lang.pl`'s hash order changes `trans.h`, the translations
-  and every script, on every build).  What's left is the vintage
+  and every script, on every build).  What was left was the vintage
   MkLevel/MkActor's 1-2 uninitialised bytes in 32 `.Lvl`/`.SBK` files.
-  They differ between two vintage builds as well (#2), so the lump is
+  They differed between two vintage builds as well (#2), so the lump was
   checked by running the vintage MkData on the x64 build's `Data/`: only
-  byte 2052 differs.  With parkgrab rebuilt as well, USA and EUR data
+  byte 2052 differed.  With parkgrab rebuilt as well, USA and EUR data
   builds are byte-identical to the builds before it, all 453 files.
 
 ## Data build on CMake + Ninja (issue #95)
@@ -3139,7 +3143,7 @@ CMake project, `port/data`:
 - `port/tools/data/build_data.py` configures and builds it with Ninja.
 
 The command line is unchanged: `usa|eur`, the preset words, `USA DEBUG`,
-`--vintage-tools`.  The no-argument default is USA again; under make, the
+`--vintage-tools` (until #105 removed that one, below).  The no-argument default is USA again; under make, the
 territory came out empty.  `makefile.gfx` stays, with the port's edits to
 it, but nothing runs it.  The PS1 build kept its own make + Perl
 (`makefile.gaz`, `dep.pl`) until `port/psx` replaced that too (issue #98,
@@ -3156,7 +3160,7 @@ below).
     timestamp.  Not `file(CONFIGURE)`, which would substitute a `${VAR}` or
     `@VAR@` inside a sprite path, and not `file(WRITE)`, which writes CRLF
     on Windows (PR #97 review).
-  - The x64 MkLevel takes `-c:tools/data/bin`; the 1999 one reads its ini
+  - The x64 MkLevel takes `-c:tools/data/bin`; the 1999 one read its ini
     beside its exe.
 - **Every dependency declared.** Each step depends on its converter exe and
   on what the converter reads:
@@ -3198,7 +3202,7 @@ below).
   file:
   - USA and EUR: 386 of 386 identical, the make build's 67 generated
     makefiles aside;
-  - `--vintage-tools`: identical against a vintage make build except the 26
+  - `--vintage-tools` (removed by #105): identical against a vintage make build except the 26
     `.Lvl` and 6 `.SBK` files whose stray bytes vary between any two
     vintage runs, and the lump that packs them.
 
@@ -3482,8 +3486,8 @@ Two things that follow from it (PR #107 review):
   with exit 0.  That was as true in the repo root; a directory of its own
   is what makes clearing it safe.
 
-No converter changed, so the 1999 MkActor (`--vintage-tools`) runs the
-same way.
+No converter changed, so the 1999 MkActor (`--vintage-tools`, until #105)
+ran the same way.
 
 Checked against a build of the tree before this change:
 - the x64 converters: 380 of 380 files identical, for USA built alone and
@@ -3561,6 +3565,14 @@ never needs it: MapEdit's collision tiles 0-16 go through MkLevel's
 shape means editing `collision.bmp`, that remap and the game's table by
 hand, and MkColTab's 17-row output doesn't fit that table anyway.  Its
 source stays in `Utils/MkColTab`.
+
+**One follow-up still wants a deleted exe: the kanji font data.**  The
+x64 transtext has a stub where its Japanese output was, because
+`fontdata/got*.h` never reached this repo (x64 data tools, above).  The
+bitmaps are very likely in the 1999 `transtext.exe`'s `.data`, and reading
+them out of it is a follow-up with no issue filed yet.  Nothing in the
+game or the data build needs it.  Whoever takes it up gets the exe with
+`git restore --source=c0c9a60e7 -- tools/transtext.exe`.
 
 **Trade-off, accepted.**  Nothing now checks an edit to a converter in
 `Utils/` against the 1999 behaviour.  `datatools_exe_matches_source`
