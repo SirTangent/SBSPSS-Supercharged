@@ -13,7 +13,7 @@ needs 3.28; Visual Studio 2019's bundled CMake is 3.20).
 
 Also here, because the three scripts share them: the data step that
 build_pc.py and psx/build_psx.py run ahead of their own build (no_data,
-data_left_alone, data_tools, build_data), cache_value, and the lock that makes a second build of one
+data_left_alone, build_data), cache_value, and the lock that makes a second build of one
 tree wait for the first (hold_lock).
 """
 import errno
@@ -198,19 +198,9 @@ def data_tree(territory):
     return os.path.join(PORT, "build", "data-" + territory.lower())
 
 
-def data_tools(territory):
-    """The converter set the territory's data tree was last configured with,
-    "x64" or "vintage" ("x64" for a tree that does not exist yet)."""
-    return cache_value(data_tree(territory), "SBSP_DATA_TOOLS") or "x64"
-
-
 def build_data(territory):
     """Run the territory's data build (data/build_data.py) under this Python
     and return its exit code.  Up to date, it is a configure and a Ninja
-    run that finds nothing to do.  It keeps the converters the tree was
-    built with: data built with --vintage-tools is not rebuilt with the x64
-    ones because a PC build came after it."""
+    run that finds nothing to do."""
     cmd = [sys.executable, "-I", os.path.join(PORT, "tools", "data", "build_data.py"), territory.lower()]
-    if data_tools(territory) == "vintage":
-        cmd.append("--vintage-tools")
     return subprocess.run(cmd).returncode

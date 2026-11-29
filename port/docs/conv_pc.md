@@ -2874,8 +2874,8 @@ All eight converters of the data build are rebuilt from their sources in
 - **Tga2Gfx**: the `.gfx` screens, and `LEGAL.GFX` in makefile.gaz's `cddata`.
 - **scripter**: the `.scr` → `.dat` scripts.
 - **lznp**: the M0 rewrite in `port/tools/lznp-src`, now built for x64 too.
-  The 16-bit original can't run, so the 32-bit `port/tools/lznp.exe` stays
-  as the `--vintage-tools` copy.
+  The 16-bit original can't run, so the 32-bit `port/tools/lznp.exe` stayed
+  as the `--vintage-tools` copy (removed with it by #105, below).
 - **MkActor** (`.SBK` sprite banks + `ACTOR_*_Anim.h`) and **MkLevel**
   (`.Lvl`, `.tex`, `.Lbm`, the level headers), over the shared libraries in
   `Utils/Libs` (GLib, GinLib, DaveLib, Maths, TexGrab).  These build with
@@ -2883,8 +2883,8 @@ All eight converters of the data build are rebuilt from their sources in
   MinGW, where g++ rejects much more of the 1999 code).  globals.mak's
   MSYS2 section ran them by path, not through the PATH, so
   `MKLEVEL`/`MKACTOR` followed `SBSP_VINTAGE_TOOLS` too (the section is
-  gone with #98's last step, below; `port/data`'s `--vintage-tools` is the
-  switch now).  MkLevel reads `MkLevel.ini` from beside its
+  gone with #98's last step, below; `port/data`'s `--vintage-tools` was the
+  switch after it, until #105).  MkLevel reads `MkLevel.ini` from beside its
   exe, so it gained `-c:<dir>`: the x64 one reads the same
   `tools/data/bin/MkLevel.ini` as the 1999 one.
 - **parkgrab**: the sprite banks (`Sprites.Spr` + `Sprites.h`, shop,
@@ -2904,8 +2904,9 @@ All eight converters of the data build are rebuilt from their sources in
   tree).  The clang-cl x64 copies are committed as
   LFS objects in `port/tools/x64/` (lznp_tool's as `lznp.exe`).
   Since #95 the CMake data project runs them by path (below);
-  `port/build-data.cmd --vintage-tools` (`SBSP_DATA_TOOLS=vintage`) runs the
-  1999 exes instead, for an A/B against them.  A missing exe, or an LFS
+  `port/build-data.cmd --vintage-tools` (`SBSP_DATA_TOOLS=vintage`) ran the
+  1999 exes instead, for an A/B against them, until #105 removed both
+  (below).  A missing exe, or an LFS
   pointer, stops build-data instead of falling back.  Under make,
   `build/globals.mak` put the directory first on the MSYS2 make's PATH, and
   `SBSP_VINTAGE_TOOLS=1` left it off; that route is retired.
@@ -2924,9 +2925,9 @@ All eight converters of the data build are rebuilt from their sources in
   on a synthetic `final.dat`, with and without `-a+`.  It compares every
   file they write.
   `lznp_x64_exe_matches_source` does the same for
-  `port/tools/x64/lznp.exe` as `lznp_exe_matches_source` does for the
-  32-bit copy.  After a source change, rebuild the x64 copies and commit
-  them again.
+  `port/tools/x64/lznp.exe` as `lznp_exe_matches_source` did for the
+  32-bit copy (removed by #105).  After a source change, rebuild the x64
+  copies and commit them again.
 - **MkActor and MkLevel on x64.**
   - **The file structs keep their 32-bit layout.**  `dstructs.h`'s `DPTR`
     fields are the game's 4-byte `FPTR<T>` in an x64 tool build too
@@ -3492,6 +3493,98 @@ Checked against a build of the tree before this change:
   build after that is `ninja: no work to do`;
 - an output and a working directory with spaces in their paths give the
   same bank.
+
+## The 1999 data converters removed (issue #105)
+
+The x64 converters in `port/tools/x64` (issue #48) are now the only ones.
+`--vintage-tools` existed only for an A/B against the 1999 binaries while
+the rebuild was proved, and that proof is done (x64 data tools, above).
+
+**What went:**
+- the 1999 converters `tools/MkData.exe`, `Tga2Gfx.exe`, `scripter.exe`,
+  `parkgrab.exe`, `transtext.exe`, `tools/Data/bin/MkLevel.exe` and
+  `MkActor.exe`;
+- the 16-bit `tools/lznp.exe`, which has not run since 64-bit Windows;
+- `port/tools/lznp.exe`, the 32-bit M0 build that `--vintage-tools` ran in
+  its place, with its `.gitattributes` rule and the
+  `lznp_exe_matches_source` test.  `lznp_x64_exe_matches_source` stays;
+- `tools/Data/bin/MkColTab.exe` (below);
+- `port/data`'s `SBSP_DATA_TOOLS` option, `build_data.py`'s
+  `--vintage-tools` (now a usage error like any other unknown option), and
+  `buildenv.data_tools`, which passed the option on when build-pc and
+  build-psx ran the data step;
+- `port/tools/lznp.exe` in build.yml's LFS pull and in `port/data`'s
+  pointer hint.
+
+A data tree last configured with `SBSP_DATA_TOOLS=vintage` keeps the
+variable in its cache, unread.  Its converter paths change, so its next
+build reruns every step with the x64 tools.
+
+**What stays:**
+- `tools/Data/bin/MkLevel.ini`, which the x64 MkLevel reads through
+  `-c:tools/data/bin`;
+- `tools/psyq`, the PS1 toolchain `port/psx` runs;
+- `tools/Banker.exe` and `tools/MkSpeech.exe`, which are not ported (#48's
+  inventory) and so are the only way to rebuild the sound banks or speech;
+- the editors, `BUILDCD`, `STRIPISO`, `objbodge` and the rest of `tools/`;
+- `makefile.gfx`, as the record of the 1999 data build.  A note at its top
+  says that it no longer runs and that the exes it names are gone.
+
+`makefile.gaz`'s `cddata` also calls `Tga2Gfx`, for `LEGAL.GFX`.  That
+target runs only under `tools/make.exe` (3.79) and the cygwin b20
+utilities, which no longer start on Windows 10/11 (globals.mak, #98).
+Restoring b18af743b's MSYS2 section to run it would put `port/tools/x64`
+first on the PATH, as before.
+
+**MkColTab.** It turned MapEdit's `collision.bmp` into a column-height
+table, `colltab.dat`: one blank tile, then every 16x16 tile in four flips.
+- Dave added it on 2001-02-14, and the game loaded `colltab.dat` from the
+  next day (`layercollision.cpp`, `DataCache.scr`).
+- On 2001-03-01 (074f6e094) the file was replaced by the hand-written
+  `s_collisionTable[]` that `layercollision.cpp` still has ("Manual
+  collision height table").
+- On 2001-04-18 (f33871007) the `makefile.gfx` rule was commented out and
+  `colltab.dat` left `DataCache.scr`.
+
+The exe was last built on 2001-02-16 and had no x64 build.  Editing maps
+never needs it: MapEdit's collision tiles 0-16 go through MkLevel's
+`s_collisionTileRemapTable[17]` to the game's 8 table rows.  A new collision
+shape means editing `collision.bmp`, that remap and the game's table by
+hand, and MkColTab's 17-row output doesn't fit that table anyway.  Its
+source stays in `Utils/MkColTab`.
+
+**Trade-off, accepted.**  Nothing now checks an edit to a converter in
+`Utils/` against the 1999 behaviour.  `datatools_exe_matches_source`
+compares the committed x64 exes only with their own source.  An A/B is one
+checkout away.  **a48261e7d is the last commit with the 1999 exes and
+`--vintage-tools`**, and on 2026-11-29 this ran there, in a worktree of its
+own:
+
+    git worktree add --detach ..\vintage a48261e7d
+    cd ..\vintage
+    git lfs pull --include "port/tools/lznp.exe"
+    port\build-data.cmd usa --vintage-tools
+
+Its USA data against this tree's x64 build: 317 of 387 files identical.
+The 70 that differ are all the same size:
+- the 40 `.SBK` files, 2 to 78 bytes each (548 in all);
+- 27 `.Lvl` files, 12 to 1,225 bytes each (16,628 in all);
+- the three `BIGLUMP.BIN` copies, 17,177 bytes each: the bytes of the files
+  it packs, plus byte 2052.
+
+These are the bytes the 1999 MkLevel/MkActor left unset and the x64 tools
+zero ("Zeroed, not uninitialised", above).  The game reads none of them.
+
+Checked against a build of a48261e7d made just before this change, in the
+same worktree:
+- `port\build-data.cmd usa` and `eur`, from clean (no `port/build/data-*`,
+  no `out/<T>`): 387 of 387 files identical in each territory, and the
+  shared `data/Scripts/defs` too;
+- the PS1 build, from the same headers: USA DEBUG (`--identity-noline`)
+  `F3EBC48E` and FINAL `4DEFF69E`, both identical by SHA-256 to the current
+  reference rows in `psx_build_log.csv`, so no new row;
+- `ctest -L unit` on `debug`: 29 of 29 pass, `lznp_x64_exe_matches_source`,
+  `datatools_exe_matches_source` and `build_scripts_rules` among them.
 
 ## Not changed (accepted by `-fpermissive -std=gnu++98`)
 

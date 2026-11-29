@@ -9,6 +9,15 @@
 #
 #	Copyright (C) 1997-1999 G R Liddon
 #----------------------------------------------------------------------------
+#
+#	PORT NOTE: this makefile no longer runs.  It stays as the record of the
+#	1999 data build.  The data build is now port/data (CMake + Ninja,
+#	issue #95), run by port\build-data.cmd, with the converters rebuilt as
+#	x64 exes in port/tools/x64 (issue #48).  The 1999 converters it names
+#	(tools/MkData, Tga2Gfx, scripter, parkgrab, transtext, lznp and
+#	tools/data/bin/MkLevel, MkActor, MkColTab) were deleted by issue #105;
+#	the last commit that has them is a48261e7d (port/docs/conv_pc.md).
+#----------------------------------------------------------------------------
 
 #----------------------------------------------------------------------------
 #	Default Target

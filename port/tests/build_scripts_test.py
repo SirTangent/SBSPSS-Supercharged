@@ -233,18 +233,17 @@ with tempfile.TemporaryDirectory() as tmp:
         if os.path.lexists(os.path.join(tmp, name)):
             os.rmdir(os.path.join(tmp, name))
 
-    # cache_value, which the data step reads SBSP_DATA_TOOLS and
-    # SBSP_DATA_FINAL_DAT with
+    # cache_value, which the data step reads SBSP_DATA_FINAL_DAT with
     with open(os.path.join(tmp, "CMakeCache.txt"), "w") as f:
-        f.write("# comment\nSBSP_DATA_TOOLS:STRING=vintage\nSBSP_DATA_FINAL_DAT:FILEPATH=\n"
-                "SBSP_OTHER:FILEPATH=C:/a=b/final.dat\nSBSP_DATA_TOOLS_X:STRING=no\n")
-    for key, want in (("SBSP_DATA_TOOLS", "vintage"), ("SBSP_DATA_FINAL_DAT", ""),
+        f.write("# comment\nSBSP_TERRITORY:STRING=EUR\nSBSP_DATA_FINAL_DAT:FILEPATH=\n"
+                "SBSP_OTHER:FILEPATH=C:/a=b/final.dat\nSBSP_TERRITORY_X:STRING=no\n")
+    for key, want in (("SBSP_TERRITORY", "EUR"), ("SBSP_DATA_FINAL_DAT", ""),
                       ("SBSP_OTHER", "C:/a=b/final.dat"), ("SBSP_MISSING", None)):
         got = buildenv.cache_value(tmp, key)
         ok = got == want
         failed += not ok
         print("%s  cache_value %s%s" % ("pass" if ok else "FAIL", key, "" if ok else ": got %r" % (got,)))
-    ok = buildenv.cache_value(os.path.join(tmp, "nowhere"), "SBSP_DATA_TOOLS") is None
+    ok = buildenv.cache_value(os.path.join(tmp, "nowhere"), "SBSP_DATA_FINAL_DAT") is None
     failed += not ok
     print("%s  cache_value of a tree that is not there" % ("pass" if ok else "FAIL"))
 

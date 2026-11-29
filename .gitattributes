@@ -1,10 +1,9 @@
 *.Ixa filter=lfs diff=lfs merge=lfs -text
-# Executables are plain git blobs (the vintage PSY-Q and data tools, checked out
-# without LFS by CI); only the rebuilt ones in port/tools - lznp.exe and the x64
-# data converters (issue #48) - are LFS objects.  Never run
+# Executables are plain git blobs (the vintage PSY-Q toolchain and the other
+# 1999 tools, checked out without LFS by CI); only the rebuilt data converters
+# in port/tools/x64 (issue #48) are LFS objects.  Never run
 # `git add --renormalize` over them.
 *.[eE][xX][eE] -text
-port/tools/lznp.exe filter=lfs diff=lfs merge=lfs -text
 port/tools/x64/*.exe filter=lfs diff=lfs merge=lfs -text
 Graphics/UI/+key*.bmp filter=lfs diff=lfs merge=lfs -text
 port/art/keycaps/+key*.bmp filter=lfs diff=lfs merge=lfs -text

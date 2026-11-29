@@ -383,22 +383,17 @@ target_compile_options(lznp_roundtrip PRIVATE ${SBSP_DEBUG_FLAGS} -Wno-nonportab
 add_test(NAME lznp_roundtrip COMMAND lznp_roundtrip ${SBSP_ROOT}/port/tests/str_frame1.bin
          WORKING_DIRECTORY ${SBSP_ROOT})
 set_tests_properties(lznp_roundtrip PROPERTIES LABELS unit)
-# The committed port/tools/lznp.exe (LFS; every actor pack goes through it in
-# build-data) must be the encoder these sources build: both encode the same
-# inputs identically (tests/lznp_exe_check.py).
+# The LZNP CLI the data build packs with (as port/tools/x64/lznp.exe)
 add_executable(lznp_tool tools/lznp-src/lznp_cli.cpp tools/lznp-src/lznp_encode.cpp)
 target_compile_options(lznp_tool PRIVATE ${SBSP_DEBUG_FLAGS})
 # The data-pipeline converters rebuilt from Utils/ (issue #48)
 include(cmake/datatools.cmake)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME lznp_exe_matches_source
-             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lznp_exe_check.py
-                     $<TARGET_FILE:lznp_tool> ${SBSP_ROOT}/port/tools/lznp.exe
-                     ${SBSP_ROOT}/port/tests/str_frame1.bin
-             WORKING_DIRECTORY ${SBSP_ROOT})
-    set_tests_properties(lznp_exe_matches_source PROPERTIES LABELS unit)
-    # ... and so must its clang-cl x64 build in port/tools/x64, which the data
-    # build runs by default (issue #48); the one above serves --vintage-tools.
+    # The committed port/tools/x64/lznp.exe (LFS; every actor pack and screen
+    # goes through it in build-data) must be the encoder these sources build:
+    # both encode the same inputs identically (tests/lznp_exe_check.py).
+    # Until issue #105 lznp_exe_matches_source held the 32-bit
+    # port/tools/lznp.exe, which --vintage-tools ran, to the same check.
     add_test(NAME lznp_x64_exe_matches_source
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/lznp_exe_check.py
                      $<TARGET_FILE:lznp_tool> ${SBSP_ROOT}/port/tools/x64/lznp.exe

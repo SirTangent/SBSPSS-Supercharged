@@ -179,14 +179,14 @@ jobs:
     steps: &pc-steps
       - uses: actions/checkout@v7
 
-      # the unit tests lznp_exe_matches_source and datatools_exe_matches_source
-      # compare the committed port/tools/lznp.exe and port/tools/x64/*.exe
-      # with the tools built from their sources; they are LFS objects (22 KB,
-      # ~0.5 MB each), pointers without this, and the tests fail on a pointer.
+      # the unit tests lznp_x64_exe_matches_source and
+      # datatools_exe_matches_source compare the committed port/tools/x64/*.exe
+      # with the tools built from their sources; they are LFS objects (0.5 to
+      # 1.7 MB each), pointers without this, and the tests fail on a pointer.
       # Only those files - the 133MB track stays with the data job.
       - name: Fetch the rebuilt tools (LFS)
         shell: bash
-        run: git lfs pull --include "port/tools/lznp.exe,port/tools/x64/*.exe"
+        run: git lfs pull --include "port/tools/x64/*.exe"
 
       - uses: actions/download-artifact@v8
         with:

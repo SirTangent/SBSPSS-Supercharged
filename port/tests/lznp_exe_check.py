@@ -1,4 +1,4 @@
-"""The committed port/tools/lznp.exe must be the encoder in port/tools/lznp-src.
+"""The committed port/tools/x64/lznp.exe must be the encoder in port/tools/lznp-src.
 
 Every actor pack goes through the committed tool in build-data, but nothing
 rebuilt it from its sources or compared the two: an edit to lznp_encode.cpp

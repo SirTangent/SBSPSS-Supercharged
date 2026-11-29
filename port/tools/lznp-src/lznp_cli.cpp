@@ -9,9 +9,10 @@
 
 		lznp [-Q] <infile> <outfile>
 
-	-Q (quiet) is accepted and ignored. Build:
-		g++ -O2 -static port/tools/lznp-src/lznp_cli.cpp \
-		    port/tools/lznp-src/lznp_encode.cpp -o port/tools/lznp.exe
+	-Q (quiet) is accepted and ignored. Built as port/CMakeLists.txt's
+	lznp_tool; the clang-cl x64 build is committed as port/tools/x64/lznp.exe
+	(the 32-bit port/tools/lznp.exe built from this in M0 was removed by
+	issue #105).
 */
 
 #include <stdio.h>
