@@ -42,6 +42,9 @@ namespace
 const uint16_t kNeutralAdsr1 = 0x000F;	/* instant attack, sustain level max */
 const uint16_t kNeutralAdsr2 = 0x0005;	/* pinned sustain, release shift 5 */
 
+const int kSongVol = 0x80;				/* XMPLAY.LIB's song volume: XM_Init sets
+										   it and only a Gxx changes it */
+
 /* FT2 half-sine, 32 steps, amplitude 0..255 */
 const uint8_t kSine[32] = {
 	0, 24, 49, 74, 97, 120, 141, 161, 180, 197, 212, 224, 235, 244, 250, 253,
@@ -230,7 +233,9 @@ int instrView(const XmModule *mod, int instr1, InstrView *iv)
 	iv->vibSweep = h[236];
 	iv->vibDepth = h[237];
 	iv->vibRate = h[238];
-	iv->fadeout = rd16(h + 239);
+	/*	the fade speed is a 16-bit field in the format, but XMPLAY.LIB's
+		SetInstr loads its low byte only, so that is all that counts  */
+	iv->fadeout = h[239];
 	return 1;
 }
 
@@ -243,17 +248,27 @@ const uint8_t *sampleHdr(const XmModule *mod, int instr1, int s)
 	return ir.sampleHdr + s * 40;
 }
 
-/*	evaluate an FT2 envelope (12 points max) at frame pos; returns 0..64  */
+/*	evaluate an FT2 envelope (12 points max) at frame pos; returns 0..256.
+	The points hold 0..64; XMPLAY.LIB interpolates between them at four
+	times that (ProcessEnvelope hands Interpolate each y << 2), so a value
+	between two points is not always a multiple of 4.  A point above 64 is
+	held to 64: the volume and pan sums that take this value are built on
+	0..256 and have no room above it.  */
+inline int envY(const uint8_t *pt)
+{
+	return clampi(rd16(pt + 2), 0, 64) * 4;
+}
+
 int envValue(const uint8_t *env, int numPts, int pos)
 {
 	if (numPts <= 0)
-		return 64;
-	int x0 = rd16(env), y0 = rd16(env + 2);
+		return 256;
+	int x0 = rd16(env), y0 = envY(env);
 	if (pos <= x0)
 		return y0;
 	for (int i = 1; i < numPts; i++)
 	{
-		int x1 = rd16(env + i * 4), y1 = rd16(env + i * 4 + 2);
+		int x1 = rd16(env + i * 4), y1 = envY(env + i * 4);
 		if (pos < x1)
 		{
 			if (x1 == x0)
@@ -263,7 +278,18 @@ int envValue(const uint8_t *env, int numPts, int pos)
 		x0 = x1;
 		y0 = y1;
 	}
-	return rd16(env + (numPts - 1) * 4 + 2);
+	return envY(env + (numPts - 1) * 4);
+}
+
+/*	XMPLAY.LIB's IntVols: one step of a voice volume toward its target.
+	Upward it closes a quarter of the gap, plus one.  Downward it lands a
+	quarter of the gap, plus one, ABOVE the target - so a falling volume
+	drops by three quarters a step and then rests one above where it was
+	going.  Both are the library's, the resting point included.  */
+int slewVolume(int target, int cur)
+{
+	int step = ((cur > target ? cur - target : target - cur) >> 2) + 1;
+	return (target < cur) ? target + step : cur + step;
 }
 
 /* ---- the songs ----------------------------------------------------------- */
@@ -313,6 +339,7 @@ void programVoiceStart(XmSongState *s, int ch, uint32_t spuAddr)
 	SpuSetVoiceAttr(&attr);
 	SpuSetKey(SPU_ON, attr.voice);
 	s->ch[ch].spuKeyed = 1;
+	s->ch[ch].spuVolSnap = 1;
 }
 
 void silenceChannel(XmSongState *s, int ch, int hardCut)
@@ -410,7 +437,7 @@ void triggerNote(XmSongState *s, int ch, int note)
 	c.panEnvPos = 0;
 	c.autoVibPos = 0;
 	c.autoVibSweep = 0;
-	c.fadeout = 65536;
+	c.fadeout = 0x7FFF;
 	c.keyOff = 0;
 	programVoiceStart(s, ch, addr);
 	c.active = 1;
@@ -894,7 +921,7 @@ void updateChannelOutput(XmSongState *s, int ch)
 	int haveIv = instrView(mod, c.instr, &iv);
 
 	/* volume envelope + fadeout */
-	int envVol = 64;
+	int envVol = 256;
 	if (haveIv && (iv.volType & 1))
 	{
 		envVol = envValue(iv.volEnv, iv.numVolPts, c.volEnvPos);
@@ -909,19 +936,24 @@ void updateChannelOutput(XmSongState *s, int ch)
 				c.volEnvPos = rd16(iv.volEnv + iv.volLoopStart * 4);
 		}
 	}
+	/*	The library works a tick's volume out from the fade as it stands and
+		steps the fade afterwards (ApplyEffs), so the first tick after a
+		key-off still plays at the full fade.  The note is stopped further
+		down, on the tick its volume comes to nothing; a fade that has run
+		out is one way there.  0xFFF is for a keyed-off note whose channel
+		was since given an instrument that does not exist (an instrument
+		column with no note): it has no fade speed of its own.  */
+	int fade = c.fadeout;
 	if (c.keyOff)
 	{
-		c.fadeout -= (haveIv ? iv.fadeout : 0xFFF) * 2;
-		if (c.fadeout <= 0)
-		{
+		c.fadeout -= haveIv ? iv.fadeout : 0xFFF;
+		if (c.fadeout < 0)
 			c.fadeout = 0;
-			silenceChannel(s, ch, 0);
-			return;
-		}
 	}
 
-	/* pan envelope */
-	int pan = c.pan;
+	/*	pan: the song's pan offset moves the channel pan first, and the pan
+		envelope then swings what room is left around it (DoPan)  */
+	int pan = clampi(c.pan + s->masterPan, 0, 255);
 	if (haveIv && (iv.panType & 1))
 	{
 		int envPan = envValue(iv.panEnv, iv.numPanPts, c.panEnvPos);
@@ -935,7 +967,9 @@ void updateChannelOutput(XmSongState *s, int ch)
 				c.panEnvPos = rd16(iv.panEnv + iv.panLoopStart * 4);
 		}
 		int reach = 128 - (pan >= 128 ? pan - 128 : 128 - pan);
-		pan = clampi(pan + (envPan - 32) * reach / 32, 0, 255);
+		/*	0..256: a centred channel under a full-right envelope point
+			reaches 256, one past the 255 the pan law below is built on  */
+		pan += (envPan - 128) * reach / 128;
 	}
 
 	/*	autovibrato: its own position and sweep counter, ticking whether or
@@ -961,17 +995,69 @@ void updateChannelOutput(XmSongState *s, int ch)
 					   (waveValue(c.tremWave, c.tremPos >> 2) * c.tremDepth >> 5),
 					   0, 64);
 
-	/* final SPU volume: chanVol * envVol * fadeout * masterVol, unity 0x3FFF */
-	int64_t gain = (int64_t)vol64 * envVol;					/* <= 4096 */
-	gain = gain * c.fadeout >> 16;							/* <= 4096 */
-	gain = gain * clampi(s->masterVol, 0, 128) >> 7;		/* <= 4096 */
-	int volBase = (int)((gain * 0x3FFF) >> 12);
+	/*	The tick's target volume, in XMPLAY.LIB's own integer steps (issue
+		#104; read from the PlayStation executable: ApplyEffs, DoVol, DoPan).
+		The steps are coarse on purpose - a voice volume is one of 64 levels
+		times the pan, and each shift drops its fraction - because the game
+		was mixed against exactly these values:
 
-	int panShifted = clampi(pan + s->masterPan, 0, 255);
-	int volL = volBase * (256 - panShifted) >> 8;
-	int volR = volBase * panShifted >> 8;
-	if (!g_xmStereo)
-		volL = volR = (volL + volR) / 2;
+			DoVol = fade * env * vol >> 23		0..63: 0x7FFF * 256 * 64 is
+												just short of 64 << 23
+			s     = DoVol * songVol >> 7		songVol is 0x80 unless a Gxx
+												sets it; the port has no Gxx
+												and no shipped song uses one
+			s     = s * masterVol >> 7
+			left  = s * (255 - pan)
+			right = s * pan						so a centred voice (pan 128)
+												is a little louder on the right
+
+		A full-volume centred note at the game's default music volume
+		(master 95) is 5842 / 5888; an 0x3FFF-unity product of the same
+		terms gave 6079 / 6079, 0.3 dB more, and more than that on quiet
+		notes.  */
+	int targetL = 0, targetR = 0;
+	if (vol64 > 0)
+	{
+		int level = (int)(((uint32_t)fade * (uint32_t)envVol * (uint32_t)vol64) >> 23);
+		level = level * kSongVol >> 7;
+		level = level * clampi(s->masterVol, 0, 128) >> 7;
+		targetL = level * (255 - pan);
+		targetR = level * pan;
+		/*	pan 256 (see the pan envelope above) makes the library's left
+			volume -level, a voice a few units loud with its phase turned
+			over; the port's SPU volumes are plain 0..0x3FFF, so it is 0  */
+		if (targetL < 0)
+			targetL = 0;
+	}
+	/*	a keyed-off note whose volume has come down to nothing is stopped
+		there and then (ApplyEffs: StpCh), whatever is left of the fade  */
+	if (c.keyOff && targetL == 0 && targetR == 0)
+	{
+		silenceChannel(s, ch, 1);
+		return;
+	}
+
+	/*	What the voice plays at is the library's "current" volume
+		(UpdateHardware).  A note that was just keyed on starts at its
+		target.  After that the current volume steps toward the target once
+		a tick (slewVolume), each side on its own, which is what keeps a
+		volume command on a held note from clicking.
+		On a PAL machine the library also runs this step on the one update
+		in six that carries no tick; the port steps once a tick there too,
+		so its EUR volumes settle a fifth slower than the original's.  */
+	int volL = c.spuVolL, volR = c.spuVolR;
+	if (c.spuVolSnap)
+	{
+		volL = targetL;
+		volR = targetR;
+	}
+	else
+	{
+		if (volL != targetL)
+			volL = slewVolume(targetL, volL);
+		if (volR != targetR)
+			volR = slewVolume(targetR, volR);
+	}
 
 	uint16_t pitch = spuPitchForFreq(freqForPeriod(mod, period));
 
@@ -980,11 +1066,18 @@ void updateChannelOutput(XmSongState *s, int ch)
 		SpuSetVoicePitch(voice, pitch);
 		c.spuPitch = pitch;
 	}
-	if (volL != c.spuVolL || volR != c.spuVolR)
+	if (c.spuVolSnap || volL != c.spuVolL || volR != c.spuVolR ||
+		c.spuVolStereo != (g_xmStereo != 0))
 	{
-		SpuSetVoiceVolume(voice, (short)volL, (short)volR);
+		/* mono is the mean of the two sides, taken after the step (DoDolbySS) */
+		if (g_xmStereo)
+			SpuSetVoiceVolume(voice, (short)volL, (short)volR);
+		else
+			SpuSetVoiceVolume(voice, (short)((volL + volR) / 2), (short)((volL + volR) / 2));
 		c.spuVolL = (int16_t)volL;
 		c.spuVolR = (int16_t)volR;
+		c.spuVolSnap = 0;
+		c.spuVolStereo = (g_xmStereo != 0);
 	}
 }
 

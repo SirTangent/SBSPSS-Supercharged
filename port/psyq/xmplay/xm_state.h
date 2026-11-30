@@ -96,15 +96,24 @@ struct XmChannelState
 
 	int			volEnvPos, panEnvPos;
 	int			autoVibPos, autoVibSweep;	/* instrument vibrato, own clock */
-	int			fadeout;		/* 65536 down to 0 */
+	int			fadeout;		/* 0x7FFF down to 0, XMPLAY.LIB's scale */
 	uint8_t		keyOff;
 	uint8_t		active;			/* channel has a sounding sample */
+	uint8_t		spuVolStereo;	/* g_xmStereo when the volume pair below was
+								   last written: a mono/stereo switch rewrites
+								   a held note.  Here, in a spare byte, because
+								   the game allocates sizeof(XmSongState) and a
+								   larger one moves its memory figures.  */
 	int			vagIndex;
 
-	/* last programmed SPU register values (write-through cache) */
+	/*	last programmed SPU register values (write-through cache).  The
+		volumes are XMPLAY.LIB's "current" pair: they step toward the tick's
+		target (xm_seq.cpp, slewVolume) and are what the voice plays at.  */
 	uint16_t	spuPitch;
 	int16_t		spuVolL, spuVolR;
 	uint8_t		spuKeyed;
+	uint8_t		spuVolSnap;		/* a note was keyed on: its first volume is
+								   the target itself, not a step toward it */
 };
 
 /*	the "song" structure - one per XM_SetSongAddress'd slot (Song_ID)  */
