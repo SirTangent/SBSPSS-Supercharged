@@ -322,11 +322,23 @@ def run_game(exe, args, env, timeout, log_path=None):
     if wav is not None:
         if out and not out.endswith("\n"):
             out += "\n"
-        out += audio_line(wav) + "\n"
+        line = audio_line(wav)
+        out += line + "\n"
         # --keep-audio: the dump itself, named after the log it belongs to.
-        # A run that never wrote one ([audio] missing) keeps nothing.
-        if KEEP_AUDIO and log_path and wav.exists():
-            shutil.copyfile(wav, KEEP_AUDIO / (Path(log_path).stem + ".wav"))
+        # A run that never wrote one ([audio] missing) keeps nothing.  A copy
+        # that fails (a full disk) costs this run's dump, not the sweep: no
+        # part-written file is left to be measured as the whole run.
+        if KEEP_AUDIO and log_path and line != "[audio] missing":
+            kept = KEEP_AUDIO / (Path(log_path).stem + ".wav")
+            try:
+                shutil.copyfile(wav, kept)
+            except OSError as e:
+                print(f"  --keep-audio: {kept.name} not kept ({e})", flush=True)
+                KEEP_AUDIO_LOST.append(kept.name)
+                try:
+                    kept.unlink()
+                except OSError:
+                    pass
     if log_path:
         Path(log_path).write_text(out, encoding="utf-8")
         Path(str(log_path) + ".stdout").write_text(game_out, encoding="utf-8")
@@ -484,6 +496,7 @@ REPLAY_FROM = None  # --replay-from: another exe's --keep-artifacts directory
 
 
 KEEP_AUDIO = None   # --keep-audio: where every run leaves its audio dump, <log name>.wav
+KEEP_AUDIO_LOST = []  # dumps a failed copy lost: named again at the end, and the run fails
 
 
 def prepare_owned_dir(flag, keep, others, owned, what):
@@ -1033,6 +1046,9 @@ def main():
         ok &= tier1(exe, a.seed, a.fast, a.logs, only_routes, not a.no_replay, a.territory)
     if a.tier2:
         ok &= tier2(exe, a.seed, a.short, a.logs, only_levels)
+    if KEEP_AUDIO_LOST:
+        print(f"--keep-audio: {len(KEEP_AUDIO_LOST)} dump(s) not kept: {', '.join(KEEP_AUDIO_LOST)}")
+        ok = False
     print("ALL PASSED" if ok else "FAILURES")
     return 0 if ok else EXIT_ORACLE
 

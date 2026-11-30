@@ -76,15 +76,11 @@ def load(path):
 
 def rail_indices(ch):
     """sorted positions of the channel's ceiling samples"""
-    out = []
-    for v in RAIL_VALUES:
-        n = ch.count(v)                 # C speed: most dumps have none
-        at = -1
-        for _ in range(n):
-            at = ch.index(v, at + 1)
-            out.append(at)
-    out.sort()
-    return out
+    if not any(ch.count(v) for v in RAIL_VALUES):   # C speed: most dumps have none
+        return []
+    # one pass, not array.index(v, start): that argument needs Python 3.10
+    rail = frozenset(RAIL_VALUES)
+    return [i for i, x in enumerate(ch) if x in rail]
 
 
 def runs_of(idx):
@@ -259,16 +255,19 @@ def stream_of(path):
 
 def cmd_logs(a):
     before, after = Path(a.before), Path(a.after)
-    names = sorted((p.name for p in before.glob("*.log")), key=natural)
+    # both sides' logs: one that only AFTER has is as missing as one it lacks
+    names = sorted({p.name for d in (before, after) for p in d.glob("*.log")}, key=natural)
     if not names:
-        print(f"no logs in {before}")
+        print(f"no logs in {before} or {after}")
         return 2
-    bad = same_audio = 0
+    bad = compared = same_audio = 0
     for n in names:
-        if not (after / n).exists():
-            print(f"MISSING {n}: not in {after}")
+        absent = next((d for d in (before, after) if not (d / n).exists()), None)
+        if absent is not None:
+            print(f"MISSING {n}: not in {absent}")
             bad += 1
             continue
+        compared += 1
         (sb, ab), (sa, aa) = stream_of(before / n), stream_of(after / n)
         if sb != sa:
             at = next((i for i, (x, y) in enumerate(zip(sb, sa)) if x != y), min(len(sb), len(sa)))
@@ -282,14 +281,24 @@ def cmd_logs(a):
         if ab == aa:
             same_audio += 1
     print(f"{len(names)} logs: {len(names) - bad} with identical [scene]/[frame] streams, {bad} not; "
-          f"[audio] line identical in {same_audio}, changed in {len(names) - same_audio}")
+          f"[audio] line identical in {same_audio}, changed in {compared - same_audio} "
+          f"of the {compared} compared")
     return 1 if bad else 0
 
 
 def cmd_cut(a):
+    if not (math.isfinite(a.start) and math.isfinite(a.seconds)):
+        print("nothing to cut: START and SECONDS must be finite numbers")
+        return 2
+    if a.seconds <= 0:
+        print(f"nothing to cut: SECONDS is {a.seconds:g}, give a length above 0")
+        return 2
     left, right, rate = load(a.wav)
-    s = max(0, int(a.start * rate))
+    s = min(len(left), max(0, int(a.start * rate)))
     e = min(len(left), s + int(a.seconds * rate))
+    if e <= s:
+        print(f"nothing to cut: {a.wav} is {len(left) / rate:.2f} s long")
+        return 2
     pcm = array.array("h", [0]) * ((e - s) * 2)
     pcm[0::2] = left[s:e]
     pcm[1::2] = right[s:e]

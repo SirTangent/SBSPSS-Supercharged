@@ -233,7 +233,9 @@ int instrView(const XmModule *mod, int instr1, InstrView *iv)
 	iv->vibSweep = h[236];
 	iv->vibDepth = h[237];
 	iv->vibRate = h[238];
-	iv->fadeout = rd16(h + 239);
+	/*	the fade speed is a 16-bit field in the format, but XMPLAY.LIB's
+		SetInstr loads its low byte only, so that is all that counts  */
+	iv->fadeout = h[239];
 	return 1;
 }
 
@@ -249,17 +251,24 @@ const uint8_t *sampleHdr(const XmModule *mod, int instr1, int s)
 /*	evaluate an FT2 envelope (12 points max) at frame pos; returns 0..256.
 	The points hold 0..64; XMPLAY.LIB interpolates between them at four
 	times that (ProcessEnvelope hands Interpolate each y << 2), so a value
-	between two points is not always a multiple of 4.  */
+	between two points is not always a multiple of 4.  A point above 64 is
+	held to 64: the volume and pan sums that take this value are built on
+	0..256 and have no room above it.  */
+inline int envY(const uint8_t *pt)
+{
+	return clampi(rd16(pt + 2), 0, 64) * 4;
+}
+
 int envValue(const uint8_t *env, int numPts, int pos)
 {
 	if (numPts <= 0)
 		return 256;
-	int x0 = rd16(env), y0 = rd16(env + 2) * 4;
+	int x0 = rd16(env), y0 = envY(env);
 	if (pos <= x0)
 		return y0;
 	for (int i = 1; i < numPts; i++)
 	{
-		int x1 = rd16(env + i * 4), y1 = rd16(env + i * 4 + 2) * 4;
+		int x1 = rd16(env + i * 4), y1 = envY(env + i * 4);
 		if (pos < x1)
 		{
 			if (x1 == x0)
@@ -269,7 +278,7 @@ int envValue(const uint8_t *env, int numPts, int pos)
 		x0 = x1;
 		y0 = y1;
 	}
-	return rd16(env + (numPts - 1) * 4 + 2) * 4;
+	return envY(env + (numPts - 1) * 4);
 }
 
 /*	XMPLAY.LIB's IntVols: one step of a voice volume toward its target.
@@ -929,16 +938,14 @@ void updateChannelOutput(XmSongState *s, int ch)
 	}
 	/*	The library works a tick's volume out from the fade as it stands and
 		steps the fade afterwards (ApplyEffs), so the first tick after a
-		key-off still plays at the full fade.  A fade that has run out is a
-		volume of zero with the key off: the voice stops.  */
+		key-off still plays at the full fade.  The note is stopped further
+		down, on the tick its volume comes to nothing; a fade that has run
+		out is one way there.  0xFFF is for a keyed-off note whose channel
+		was since given an instrument that does not exist (an instrument
+		column with no note): it has no fade speed of its own.  */
 	int fade = c.fadeout;
 	if (c.keyOff)
 	{
-		if (fade <= 0)
-		{
-			silenceChannel(s, ch, 0);
-			return;
-		}
 		c.fadeout -= haveIv ? iv.fadeout : 0xFFF;
 		if (c.fadeout < 0)
 			c.fadeout = 0;
@@ -1022,6 +1029,13 @@ void updateChannelOutput(XmSongState *s, int ch)
 		if (targetL < 0)
 			targetL = 0;
 	}
+	/*	a keyed-off note whose volume has come down to nothing is stopped
+		there and then (ApplyEffs: StpCh), whatever is left of the fade  */
+	if (c.keyOff && targetL == 0 && targetR == 0)
+	{
+		silenceChannel(s, ch, 1);
+		return;
+	}
 
 	/*	What the voice plays at is the library's "current" volume
 		(UpdateHardware).  A note that was just keyed on starts at its
@@ -1052,7 +1066,8 @@ void updateChannelOutput(XmSongState *s, int ch)
 		SpuSetVoicePitch(voice, pitch);
 		c.spuPitch = pitch;
 	}
-	if (c.spuVolSnap || volL != c.spuVolL || volR != c.spuVolR)
+	if (c.spuVolSnap || volL != c.spuVolL || volR != c.spuVolR ||
+		c.spuVolStereo != (g_xmStereo != 0))
 	{
 		/* mono is the mean of the two sides, taken after the step (DoDolbySS) */
 		if (g_xmStereo)
@@ -1062,6 +1077,7 @@ void updateChannelOutput(XmSongState *s, int ch)
 		c.spuVolL = (int16_t)volL;
 		c.spuVolR = (int16_t)volR;
 		c.spuVolSnap = 0;
+		c.spuVolStereo = (g_xmStereo != 0);
 	}
 }
 

@@ -99,6 +99,11 @@ struct XmChannelState
 	int			fadeout;		/* 0x7FFF down to 0, XMPLAY.LIB's scale */
 	uint8_t		keyOff;
 	uint8_t		active;			/* channel has a sounding sample */
+	uint8_t		spuVolStereo;	/* g_xmStereo when the volume pair below was
+								   last written: a mono/stereo switch rewrites
+								   a held note.  Here, in a spare byte, because
+								   the game allocates sizeof(XmSongState) and a
+								   larger one moves its memory figures.  */
 	int			vagIndex;
 
 	/*	last programmed SPU register values (write-through cache).  The

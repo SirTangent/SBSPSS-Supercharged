@@ -3660,6 +3660,12 @@ The fade (`XmChannelState::fadeout`) is now on the library's scale,
 0x7FFF down, and a tick's volume uses the fade before that tick's step,
 as `ApplyEffs` does.  The envelope value is on the library's 0..256 scale.
 The song's pan offset is added before the pan envelope, not after.
+Two more things follow the library.  The fade speed is the low byte of
+the instrument's 16-bit field, which is all `SetInstr` loads.  A
+keyed-off note is stopped on the tick its volume comes to nothing, not
+when the fade itself runs out.  One thing is the port's own: an envelope
+point above 64 is held to 64, so a malformed instrument cannot push a
+volume past what the voice register holds.
 
 **Not copied.**
 - On a PAL machine the library also runs the volume step on the one
@@ -3674,15 +3680,19 @@ The song's pan offset is added before the pan envelope, not after.
 **How it was checked.**
 - `xm_test` pins the numbers above, the step sequence of a volume change
   on a held note, a new note starting at its target, the resting point,
-  both pan ends and mono.  The numbers in the test are worked by hand
-  from the disassembly.
+  both pan ends, mono, and a switch between mono and stereo on a held
+  note.  A second song with two enveloped instruments pins what no
+  shipped song reaches: a volume envelope between two points, the two
+  ticks after a key-off, the stop when a keyed-off note's volume is
+  nothing, a pan envelope under a song pan offset, and a point above 64.
+  The numbers in the test are worked by hand from the disassembly.
 - The PlayStation build itself, in DuckStation, stopped at
   `UpdateHardware` once a tick with a GDB breakpoint: 6,300 ticks over
   levels 1-1, 1-2, 2-3, 3-1 and 5-1.  All 29,288 target volume pairs
   equal the chain above for the channel's volume, pan, fade and master
   volume.  All 27,119 steps equal `IntVols`, and all 1,897 new notes
   start at their target.
-- The same four levels recorded from the PlayStation build and dumped
+- Four of those levels (not 2-3) recorded from the PlayStation build and dumped
   from the PC with no input, compared over the stretches where the two
   agree (correlation above 0.95, 12 to 97 windows a level).  PC level
   over PS1 level:
@@ -3719,13 +3729,16 @@ out not to be the XM player:
 **Tools.**
 - `run_tier.py --keep-audio DIR` keeps each run's dump as
   `DIR/<log name>.wav`.  It needs `--logs`, and empties `DIR` of `.wav`
-  files first, under `--keep-artifacts`' directory rules.
+  files first, under `--keep-artifacts`' directory rules.  A dump that
+  could not be copied (a full disk) is named when it happens and again at
+  the end, and the run then fails.
 - `port/tools/audio_report.py` reads those dumps:
   - `report` gives length, peak, RMS, samples at the ceiling, the flat
     runs they form and the largest step between two samples;
   - `compare` puts two builds' dumps side by side;
   - `logs` holds two `--logs` directories to the same `[scene]` and
     `[frame]` lines, so an audio change is shown to change nothing else;
+    a log that only one of the two has counts as a failure;
   - `cut` copies a stretch of a dump for listening.
 - A clipped sample is +32765 or -32766, not 32767: the mix is clamped to
   16 bits and then scaled by the main volume 0x3FFF.
