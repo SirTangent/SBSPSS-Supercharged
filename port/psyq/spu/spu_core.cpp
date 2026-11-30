@@ -6,7 +6,10 @@
 	the ADSR envelope evaluated from the raw adsr1/adsr2 register halves
 	(cycles = 1 << max(0,shift-11), step = base << max(0,11-shift), the
 	exponential quirks), plain L/R volume (0x3FFF = unity), 32-bit
-	accumulation, clamp to s16, common master volume.
+	accumulation, clamp to s16, common master volume.  The CD input (XA
+	speech, movie sound) joins the voices after the CD-ROM side's own chain:
+	7-phase FIR to 44.1kHz (cd/xa_resample.cpp), CdMix matrix, 16-bit
+	saturation, CD volume (issue #115).
 
 	Threading: everything here runs under one mutex.  Spu_RenderFrames locks
 	internally (it is the audio thread's entry point); all register mutation
@@ -17,6 +20,7 @@
 #include <mutex>
 
 #include "spu/spu_core.h"
+#include "cd/xa_resample.h"
 
 uint8_t g_spuRam[SPU_RAM_SIZE];
 SpuVoiceState g_spuVoice[SPU_NVOICES];
@@ -37,16 +41,21 @@ std::mutex g_spuMutex;
 	37.8kHz stereo pairs and sets the rate.  32768 frames = ~1.7s of
 	headroom for speech, ~0.87s for movies, against real-time sector
 	lumps.  Free-running unsigned head/tail counting FRAMES; power-of-two
-	mask.  All access under the mutex.  */
+	mask.  All access under the mutex.
+
+	The ring holds SOURCE-rate frames; the mixer draws them through the
+	resampler as it renders - one frame for 3 of every 7 output frames at
+	18.9kHz, six at a time for each group of 7 at 37.8kHz (g_cdGroup holds
+	the group being played out).  */
 const unsigned kCdRingSize = 32768;				/* frames (pairs) */
 int16_t		g_cdRing[kCdRingSize * 2];
 const unsigned kCdRingMask = kCdRingSize - 1;
 unsigned	g_cdHead, g_cdTail;					/* frame counters */
 uint8_t		g_cdAtv[4] = { 128, 0, 0, 128 };	/* identity: L->L, R->R */
 int			g_cdRate = 18900;					/* source frames per second */
-unsigned	g_cdPhase;							/* resampler, 0..44099 */
-int			g_cdPrevL, g_cdCurL;				/* interpolation taps */
-int			g_cdPrevR, g_cdCurR;
+XaResampler	g_cdResamp = { { { 0 } }, 0, 6 };	/* = XaResample_Reset */
+int16_t		g_cdGroup[XA_RESAMPLE_PHASES * 2];	/* 37.8kHz: 7 L,R pairs */
+int			g_cdGroupN, g_cdGroupAt;			/* pairs held / played */
 int			g_cdOverflowLogged;
 
 /*	psx-spx "Gauss Interpolation Table" - kept in its 16-per-row source
@@ -249,6 +258,26 @@ inline int cdPushFrame(int16_t l, int16_t r)
 	g_cdRing[at + 1] = r;
 	return 1;
 }
+
+/*	The next source frame, or silence from an empty ring: the CD keeps
+	turning whether or not it has anything to say.  Caller holds the mutex.  */
+inline void cdPopFrame(int16_t *l, int16_t *r)
+{
+	if (g_cdTail != g_cdHead)
+	{
+		unsigned at = (g_cdTail++ & (kCdRingMask)) * 2;
+		*l = g_cdRing[at];
+		*r = g_cdRing[at + 1];
+	}
+	else
+		*l = *r = 0;
+}
+
+inline void cdResetResampler(void)
+{
+	XaResample_Reset(&g_cdResamp);
+	g_cdGroupN = g_cdGroupAt = 0;
+}
 }	/* namespace */
 
 void Spu_CdInPush(const int16_t *mono, int n)
@@ -270,17 +299,21 @@ void Spu_CdInPushStereo(const int16_t *pairs, int nPairs)
 void Spu_CdInSetRate(int hz)
 {
 	std::lock_guard<std::mutex> lock(g_spuMutex);
-	g_cdRate = hz;
+	/*	the STR engine sets the rate with every sector: only a real change
+		restarts the filter (its two paths count their phase differently)  */
+	if (hz != g_cdRate)
+	{
+		g_cdRate = hz;
+		cdResetResampler();
+	}
 }
 
 void Spu_CdInClear(void)
 {
 	std::lock_guard<std::mutex> lock(g_spuMutex);
 	g_cdHead = g_cdTail = 0;
-	g_cdPhase = 0;
-	g_cdPrevL = g_cdCurL = 0;
-	g_cdPrevR = g_cdCurR = 0;
 	g_cdRate = 18900;
+	cdResetResampler();
 }
 
 unsigned Spu_CdInCount(void)
@@ -364,48 +397,58 @@ void Spu_RenderFrames(int16_t *stereoOut, int nFrames)
 		/*	CD input: consume at the source rate (18.9kHz speech, 37.8kHz
 			STR) regardless of the mix gate (the CD keeps playing whether
 			or not the SPU mixes it, and a muted stream must not back up
-			the ring), linear-interpolated per channel up to 44.1kHz.  Mono
-			pushes duplicate onto both channels, keeping this arithmetic-
-			identical to the M6 mono ring; then the CdMix ATV matrix (128 =
-			unity per side - the game's all-127 sums L+R onto both outputs,
-			~2x for duplicated mono, as on hardware) and the common CD
-			volume (0x7FFF ~ unity), summed BEFORE the master multiply like
-			the real SPU.  */
-		g_cdPhase += (unsigned)g_cdRate;
-		while (g_cdPhase >= 44100)
+			the ring), through the CD-ROM side's 7-phase FIR up to 44.1kHz
+			(cd/xa_resample.cpp - its taps sum to 0.906, so XA audio lands
+			0.85 dB under its decoded level, as on the hardware).  Mono
+			pushes duplicate onto both channels.  */
+		int16_t sL, sR;
+		if (g_cdRate == 37800)
 		{
-			g_cdPhase -= 44100;
-			g_cdPrevL = g_cdCurL;
-			g_cdPrevR = g_cdCurR;
-			if (g_cdTail != g_cdHead)
+			if (g_cdGroupAt >= g_cdGroupN)
 			{
-				unsigned at = (g_cdTail++ & (kCdRingMask)) * 2;
-				g_cdCurL = g_cdRing[at];
-				g_cdCurR = g_cdRing[at + 1];
+				g_cdGroupN = 0;
+				while (!g_cdGroupN)
+				{
+					int16_t l, r;
+					cdPopFrame(&l, &r);
+					g_cdGroupN = XaResample_Push37800(&g_cdResamp, l, r, g_cdGroup);
+				}
+				g_cdGroupAt = 0;
 			}
-			else
-				g_cdCurL = g_cdCurR = 0;
+			sL = g_cdGroup[g_cdGroupAt * 2 + 0];
+			sR = g_cdGroup[g_cdGroupAt * 2 + 1];
+			g_cdGroupAt++;
+		}
+		else
+		{
+			if (XaResample_Need18900(&g_cdResamp))
+			{
+				int16_t l, r;
+				cdPopFrame(&l, &r);
+				XaResample_Push18900(&g_cdResamp, l, r);
+			}
+			XaResample_Out18900(&g_cdResamp, &sL, &sR);
 		}
 		if (g_spuCdMixOn)
 		{
-			/*	64-bit: the tap difference reaches +-65535 and the phase
-				44099, a product that overflows `long` on Windows (32 bits on
-				both ABIs) - a full-swing step would wrap into a click  */
-			int sL = g_cdPrevL + (int)((g_cdCurL - g_cdPrevL) * (int64_t)g_cdPhase / 44100);
-			int sR = g_cdPrevR + (int)((g_cdCurR - g_cdPrevR) * (int64_t)g_cdPhase / 44100);
-			int cdL = (sL * g_cdAtv[0] + sR * g_cdAtv[2]) >> 7;
-			int cdR = (sL * g_cdAtv[1] + sR * g_cdAtv[3]) >> 7;
-			/*	64-bit for the volume step: cdL/cdR reach +-130,555 with the
-				ATV matrix at full scale, which times a 0x7FFF CD volume
-				overflows a 32-bit int.  The game's own 127/32000 programming
-				lands inside the range but within 1% of it, and
-				Spu_SetCdAtv/SpuSetCommonAttr accept the full register range. */
-			sumL += (int)(((int64_t)cdL * g_spuCdVolL) >> 15);
-			sumR += (int)(((int64_t)cdR * g_spuCdVolR) >> 15);
+			/*	The CdMix ATV matrix (128 = unity per side - the game's
+				all-127 sums L+R onto both outputs, ~2x for duplicated mono),
+				each product shifted on its own, and the sum SATURATED to 16
+				bits: the CD-ROM hands the SPU a 16-bit sample, so doubled
+				speech and movie sound flatten here, before the CD volume
+				(0x7FFF ~ unity; 32000 during movies, whose flat tops
+				therefore sit at 31999 before the master volume) and before
+				the voices are added - music rides on top of a flattened
+				line instead of being clipped away with it.  Summed BEFORE
+				the master multiply like the real SPU.  */
+			int cdL = clamp16(((sL * g_cdAtv[0]) >> 7) + ((sR * g_cdAtv[2]) >> 7));
+			int cdR = clamp16(((sL * g_cdAtv[1]) >> 7) + ((sR * g_cdAtv[3]) >> 7));
+			sumL += (cdL * g_spuCdVolL) >> 15;
+			sumR += (cdR * g_spuCdVolR) >> 15;
 		}
 
 		/*	clamp BEFORE the master volume - the hardware's order, and
-			DuckStation's: 24 voices plus the CD term can sum to ~920k, which
+			DuckStation's: 24 voices plus the CD term can sum to ~820k, which
 			times 0x3FFF overflows an int and wraps to the opposite rail.
 			Clamped to s16 first, the master step is a 16x16 product.  */
 		sumL = (clamp16(sumL) * g_spuMasterVolL) >> 14;
