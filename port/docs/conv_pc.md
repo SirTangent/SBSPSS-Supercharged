@@ -1433,7 +1433,9 @@ the master step a 16x16 product.  A clipped sample at master 0x3FFF is
 now 32765/-32766 rather than 32767/-32768; on the oracle those were the
 only samples that changed.  The CD-input interpolation's product (tap
 step up to +-65535 times a phase up to 44099) is widened with `int64_t`:
-`long`, which it used before, is 32 bits on both Windows ABIs.
+`long`, which it used before, is 32 bits on both Windows ABIs.  (Issue
+#115 later replaced that interpolation with the CD-ROM's filter, whose
+sums fit 32 bits; see "CD-input level and saturation".)
 
 **The loaders are bounded.**  The vintage `InitXMData` and `XM_VABInit`
 take bare pointers and walked the file by lengths read from it.  They now
@@ -3744,6 +3746,130 @@ out not to be the XM player:
   16 bits and then scaled by the main volume 0x3FFF.
 - `walk_right.pad` taps CROSS every 90 vblanks, which dismisses a speech
   line 0.17 s after it starts.  To hear a line out, hold RIGHT only.
+
+## CD-input level and saturation (issue #115)
+
+Speech (`TRACK1.IXA`) and movie sound (the `.STR` files) reach the SPU
+through its CD input.  The port played both 0.85 dB louder than the
+PlayStation, duller above 4 kHz, and clipped them in a different place.
+Two things were missing from the CD-ROM's side of that path.  Both are in
+now: `cd/xa_resample.{h,cpp}` is new, and the CD block of
+`Spu_RenderFrames` (`spu/spu_core.cpp`) uses it.
+
+```
+XA sector -> decode (xa_adpcm.cpp, unchanged)
+          -> 7-phase FIR to 44.1 kHz, clamped to 16 bits     new
+          -> CdMix matrix, each product >> 7                 was one shift of the sum
+          -> the sum SATURATED to 16 bits                    new
+          -> CD volume >> 15, added to the 24 voices
+          -> clamp to 16 bits, main volume >> 14
+```
+
+**The filter.**  The port brought XA audio up to 44.1 kHz by blending two
+source frames in a straight line, which passes a steady level unchanged.
+The CD-ROM, as emulators model it, uses a table of filter taps instead:
+7 output frames for every 6 at 37.8 kHz (the movies), for every 3 at
+18.9 kHz (speech).  Each of the 7 phases' taps sum to 29,669-29,725 of
+32,768.  That is the 0.85 dB.  The filter is also flat to about 8 kHz,
+where a straight-line blend from 18.9 kHz has already lost 5 dB.
+
+**The saturation.**  The game sets all four CdMix volumes to 127, which
+puts left plus right on both outputs: mono speech leaves the mixer at
+about twice its level.  The CD-ROM hands the SPU a 16-bit sample, so the
+sum flattens at +-32,767 there.  The port carried the doubled value on
+through the CD volume and clamped only the final mix.  So a clipped movie
+top sat at 32,765 where the PlayStation's sits at 31,997 (32,767 x the
+movies' CD volume 32,000 >> 15, x main volume 0x3FFF >> 14), and music
+under a clipped line was clipped away with it.  Now it rides on top.
+
+**18.9 kHz follows DuckStation, not psx-spx.**  psx-spx describes the
+hardware doubling each 18.9 kHz frame and running the 37.8 kHz filter.
+DuckStation, the model the port is measured against, runs the same
+coefficients as 25 taps on the 18.9 kHz frames themselves (Mednafen's
+interpolator).  Both have the same level.  Doubling is duller: it predicts
+the port's old output at -0.3 / -1.5 / -3.0 dB against it in the top
+three bands below, and the recordings show -1.0 / -3.0 / -4.3.  The port
+follows the recordings.
+
+**One indexing detail** is the model's, kept so a dump can be held to a
+recording sample for sample: at 37.8 kHz the model counts the taps from 0
+where psx-spx counts from 1, so tap 0 meets the frame 32 back.  Only
+three tables have a tap 0 (-1, 2 and -5 of 32,768).
+
+**Not changed: the decoder's rounding.**  `xa_adpcm.cpp` adds 32 before
+the filter's `>> 6`, as psx-spx documents and as ffmpeg does (`xa_test`
+holds the decoder to ffmpeg's output).  DuckStation shifts each of the
+two products on its own and adds nothing.  The difference is a slow
+offset: over the boot movies the port sits a median 86 steps above the
+recording (5th to 95th percentile 0 to 121).  A throwaway build with
+DuckStation's rounding matched the recording exactly (below), so this is
+the whole of what is left.  It is not audible, and which of the two the
+hardware does is not settled here.  `spu_adpcm.cpp` rounds the same way
+for the 24 voices.
+
+**Level against the PlayStation build** (USA DEBUG in DuckStation
+0.1.12640, lossless recording), PC over PS1 by band, on the windows where
+the two agree and neither is clipped:
+
+| Band | Boot movies, before | Now | Sandy's line (1-2), before | Now |
+|---|---|---|---|---|
+| 500 Hz - 1 kHz | +0.91 dB | +0.04 dB | +0.75 dB | -0.08 dB |
+| 1 - 2 kHz | +0.87 dB | -0.01 dB | +0.61 dB | -0.08 dB |
+| 2 - 4 kHz | +0.77 dB | +0.01 dB | +0.01 dB | -0.15 dB |
+| 4 - 6 kHz | +0.42 dB | 0.00 dB | -0.97 dB | -0.06 dB |
+| 6 - 8 kHz | +0.02 dB | +0.06 dB | -2.95 dB | -0.02 dB |
+| 8 - 9.4 kHz | -0.58 dB | +0.03 dB | -4.33 dB | -0.01 dB |
+
+The movies have no music under them, so theirs are the clean figures
+(100-500 Hz: +0.86 dB before, 0.00 now).  Sandy's line plays over the
+level's music, and the two runs reach her at different points of the
+tune, so the band under 500 Hz, where the bass is, does not compare
+(-0.2 dB before, -0.6 now).
+
+**Clipping.**
+
+| | Before | Now | PlayStation |
+|---|---|---|---|
+| Sandy's first line, samples at the ceiling, left / right | 2,993 / 2,996 | 1,193 / 1,182 | 1,259 / 1,263 |
+| Boot movies, peak | 32,766 | 31,999 | 31,999 |
+| Boot movies, where the flat tops sit | +32,765 / -32,766 | +31,997 / -31,999 | +31,997 / -31,999 |
+| Boot movies, samples in flat runs of 3 or more, left | 117,005 in 75 s | 85,421 in 75 s | 84,883 in 86 s |
+| All 25 levels with RIGHT held, samples at the ceiling | 90,191 | 24,489 | |
+
+No level has more ceiling samples than before.  Speech still clips, as it
+does on the PlayStation: that is the game's 127 mixer, which is not
+touched.
+
+**How it was checked.**
+- `xa_test` pins the resampler on its own: each phase's tap sum; an
+  impulse reading out every tap of both tables in its place, worked in
+  closed form; 7 frames out for 3 or 6 in; both paths clamping to 16 bits.
+  Its two decoded fixtures (four sectors of `Track1.Ixa`, two of
+  `thq.str`) resampled must equal `xa_resample_golden.pcm` and
+  `xa_stereo_resample_golden.pcm`, which `make_xa_resample_golden.py`
+  writes from a second implementation that derives the 18.9 kHz table from
+  the 37.8 kHz one.
+- `xa_test` then holds `Spu_RenderFrames` to that unit frame for frame,
+  through the matrix, the saturation and both volumes: a constant, a
+  full-swing input, the crossed stereo matrix, and the three flat-top
+  levels (32,764 for speech, +31,997 and -31,999 for movies).  A voice
+  played under a flattened line must still move the output.
+- `xa_test` and `str_test` measure their no-gap runs at half level now.
+  The filter rings through zero for a few frames either side of a line,
+  so "the first and last nonzero frame" no longer marks its ends.  Both
+  pre-rolls are as they were: the ring still holds source-rate frames,
+  drawn one at a time at 18.9 kHz and six at a time at 37.8 kHz.
+- Movie sound against the recording, sample for sample.  With
+  DuckStation's decoder rounding in a throwaway build, 771 windows of
+  2,048 samples of the three boot movies lined up with the recording and
+  768 were identical in every sample of both channels (99.93 % of 3.16
+  million samples; the recorder drops a block now and then).  Before the
+  change 31 windows lined up at all.  So the filter, the matrix, the
+  saturation and the volumes are the model's to the bit.
+- Of the 25 level dumps with RIGHT held, the 17 in which no line plays
+  are byte-identical before and after.  A run with speech or a movie
+  changes its `[audio]` crc and nothing else: `[scene]` and `[frame]`
+  lines are the same.
 
 ## Not changed (accepted by `-fpermissive -std=gnu++98`)
 

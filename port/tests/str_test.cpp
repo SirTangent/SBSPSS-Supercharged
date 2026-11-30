@@ -196,11 +196,13 @@ static void pump(int vblanks)
 	of its first 8 sectors, so the first audio sector lands at every slot
 	of the 1-in-8 interleave, at 60Hz (735 frames per vblank) and 50Hz
 	(882), in the dump path's order - Port_CdVblank, then that vblank's
-	frames rendered.  The output must be one unbroken nonzero run as long
-	as the 8 audio sectors: a sector quantized to a vblank lands up to 0.8
-	of one later than the first did, and without the pre-roll the ring ran
-	dry on 11 of the 16 runs (126-504 frames; the shipped movies start
-	audio at slot 7: dry at 50Hz, not at 60Hz).  */
+	frames rendered.  The output must be one unbroken run as long as the 8
+	audio sectors: a sector quantized to a vblank lands up to 0.8 of one
+	later than the first did, and without the pre-roll the ring ran dry on
+	11 of the 16 runs (126-504 frames; the shipped movies start audio at
+	slot 7: dry at 50Hz, not at 60Hz).  The run is measured at half the
+	sound's level: the resampler's filter (issue #115) rings through zero
+	for a few frames either side of it, and a dry ring dips to zero.  */
 static void noGapTest(u_long *ring)
 {
 	CdlFILE cf;
@@ -244,24 +246,25 @@ static void noGapTest(u_long *ring)
 			}
 			CdControlB(CdlPause, 0, 0);
 
+			const int kHalf = 5568;		/* half of 0x3000 at the filter's 0.906 */
 			int first = -1, last = -1, zeros = 0;
 			for (int i = 0; i < n; i++)
-				if (out[i * 2] != 0)
+				if (out[i * 2] > kHalf)
 				{
 					if (first < 0)
 						first = i;
 					last = i;
 				}
 			for (int i = first; first >= 0 && i <= last; i++)
-				if (out[i * 2] == 0)
+				if (out[i * 2] <= kHalf)
 					zeros++;
-			/*	the ramps in and out interpolate against silence, so the run
-				is the sectors' length give or take a source frame  */
+			/*	the filter is symmetric, so the sound's two edges cross half
+				level the sectors' length apart, give or take a source frame  */
 			if (first < 0 || zeros || last - first + 1 < runFrames - 3)
 			{
 				if (badRuns < 4)
-					std::printf("  (first audio at slot %d, %dHz: %d zero frames "
-								"mid-movie, run %d of %d)\n", 7 - start, hz,
+					std::printf("  (first audio at slot %d, %dHz: %d frames under half "
+								"level mid-movie, run %d of %d)\n", 7 - start, hz,
 								zeros, first < 0 ? 0 : last - first + 1,
 								runFrames);
 				badRuns++;

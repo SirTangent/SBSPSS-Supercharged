@@ -59,8 +59,10 @@ extern int16_t g_spuMasterVolL, g_spuMasterVolR;
 
 /*	CD-input bus (XA speech / FMV audio).  The XA engine (cd/xa_stream.cpp)
 	pushes decoded 18.9kHz mono into a ring; Spu_RenderFrames resamples it
-	7/3 to 44.1kHz, routes it through the CdMix ATV matrix, scales by these
-	volumes (0x7FFF ~ unity) and sums it in before the master multiply.
+	7/3 to 44.1kHz with the CD-ROM's 7-phase FIR (cd/xa_resample.cpp, 0.85
+	dB under unity), routes it through the CdMix ATV matrix, saturates that
+	to 16 bits, scales by these volumes (0x7FFF ~ unity) and sums it in
+	before the master multiply (issue #115).
 	Mix-off gates only the contribution - the ring is consumed either way,
 	like the hardware (the CD keeps playing whether or not the SPU mixes
 	it), so a muted stream cannot back up the ring.  */
@@ -71,7 +73,8 @@ void Spu_CdInPush(const int16_t *mono, int n);	/* takes the lock itself;
 												   mono = both channels */
 void Spu_CdInPushStereo(const int16_t *pairs, int nPairs);	/* L,R frames (M7 STR) */
 void Spu_CdInSetRate(int hz);					/* source rate: 18900 (default,
-												   speech) or 37800 (STR).
+												   speech) or 37800 (STR); a
+												   change restarts the resampler.
 												   Spu_CdInClear resets it. */
 void Spu_CdInClear(void);						/* also resets the resampler */
 unsigned Spu_CdInCount(void);					/* frames queued (XA pre-roll,
